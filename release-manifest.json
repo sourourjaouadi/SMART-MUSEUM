@@ -1,0 +1,45 @@
+{
+  "git_commit": "e2714b2",
+  "build_timestamp": "2026-11-22T14:42:15Z",
+  "release_id": "smart-museum-ci-local-run",
+  "artifacts": [
+    {
+      "filename": "smart-museum-core.war",
+      "path": "middleware\\core\\target\\smart-museum-core.war",
+      "size_bytes": 4106036,
+      "sha256": "93013e73d93d56fcf963aebcb06680d3f7e87984814cf57ba0eaee1d5eb87f0b"
+    },
+    {
+      "filename": "smart-museum-iam.war",
+      "path": "middleware\\iam\\target\\smart-museum-iam.war",
+      "size_bytes": 6424780,
+      "sha256": "2fe0f8ca85db39c8cf27e77257419f2615d41cc0196b97f78856b93163e2a5d4"
+    },
+    {
+      "filename": "smart-museum.war",
+      "path": "middleware\\api\\target\\smart-museum.war",
+      "size_bytes": 52747,
+      "sha256": "899da74124d5f80273d3a3a81c7ea6e4ac0c510c8fdf830ccefe7289df64a8c9"
+    },
+    {
+      "filename": "smart-museum-client.war",
+      "path": "pwa-client\\deployment\\target\\smart-museum-client.war",
+      "size_bytes": 99442,
+      "sha256": "2ac1d8e895e5383a4e4a09062ff826fe11cf8db7d270a8e5abb76f5499d27cac"
+    },
+    {
+      "filename": "smart-museum-admin.war",
+      "path": "pwa-admin\\deployment\\target\\smart-museum-admin.war",
+      "size_bytes": 95465,
+      "sha256": "fd0a0597128deec9caca6717afc6be45f942fd16da590975720a74d9a6fb51f9"
+    }
+  ],
+  "component_build_status": {
+    "middleware": "pass",
+    "gateway_agent": "pass",
+    "node_red": "pass",
+    "client_pwa": "pass",
+    "admin_pwa": "pass"
+  },
+  "overall_status": "success"
+}

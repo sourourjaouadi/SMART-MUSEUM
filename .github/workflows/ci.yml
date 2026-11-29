@@ -1,0 +1,397 @@
+name: Smart Museum Full-Project CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # ---------------------------------------------------------------
+  # 1. Middleware Validation (reuses and extends existing middleware-ci)
+  # ---------------------------------------------------------------
+  middleware-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Restore Maven cache
+        uses: actions/cache@v3
+        with:
+          path: ~/.m2
+          key: ${{ runner.os }}-maven-${{ hashFiles('middleware/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven
+
+      - name: Build and verify middleware WARs
+        run: |
+          chmod +x deployment/build-linux.sh
+          ./deployment/build-linux.sh
+          echo "---BUILD_STATUS---$?"
+
+      - name: Verify all 5 WAR artifacts exist and are non-empty
+        run: |
+          WAR_FILES=(
+            "middleware/api/target/smart-museum.war"
+            "middleware/core/target/smart-museum-core.war"
+            "middleware/iam/target/smart-museum-iam.war"
+            "pwa-client/deployment/target/smart-museum-client.war"
+            "pwa-admin/deployment/target/smart-museum-admin.war"
+          )
+          ALL_OK=true
+          for war in "${WAR_FILES[@]}"; do
+            if [ ! -s "$war" ]; then
+              echo "FAIL: WAR artifact is missing or empty: $war"
+              ALL_OK=false
+            else
+              SIZE=$(wc -c < "$war")
+              echo "OK: $war ($SIZE bytes)"
+            fi
+          done
+          if [ "$ALL_OK" = "false" ]; then
+            exit 1
+          fi
+          echo "---WAR_VERIFY---OK"
+
+      - name: Run Maven verify (full test suite)
+        run: |
+          mvn -B -f middleware/pom.xml verify
+
+      - name: Upload middleware WAR artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-middleware-wars-${{ github.run_id }}
+          path: |
+            middleware/api/target/smart-museum.war
+            middleware/core/target/smart-museum-core.war
+            middleware/iam/target/smart-museum-iam.war
+          retention-days: 7
+
+      - name: Publish middleware test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-middleware-reports-${{ github.run_id }}
+          path: middleware/**/target/surefire-reports
+          retention-days: 7
+
+  # ---------------------------------------------------------------
+  # 2. Gateway Agent Validation (P1)
+  # ---------------------------------------------------------------
+  gateway-agent-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install gateway-agent dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r gateway-agent/requirements.txt
+
+      - name: Install dev dependencies for tests
+        run: |
+          python -m pip install -r gateway-agent/requirements-dev.txt
+
+      - name: Run gateway-agent pytest suite (no hardware/broker needed)
+        run: |
+          python -m pytest -q gateway-agent/test/
+        # Note: 39 tests covering config, measurement, simulated sensor,
+        # LWT, and Thing Description announcement. No Raspberry Pi or MQTT
+        # broker required.
+
+      - name: Publish gateway-agent test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-gateway-reports-${{ github.run_id }}
+          path: gateway-agent/test
+          retention-days: 7
+
+  # ---------------------------------------------------------------
+  # 3. Node-RED Flow Validation (P1)
+  # ---------------------------------------------------------------
+  node-red-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Node.js and npm dependencies
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Node-RED project dependencies
+        run: |
+          npm ci
+
+      - name: Run Node-RED flow structure and validation tests (no broker needed)
+        # These tests verify flow structure, no secrets, validation, routing,
+        # retries, and Thing Description relay without requiring a running broker.
+        run: |
+          node --test node-red/test/flows.test.mjs
+        # Note: 31 automated tests covering flow structure, no secrets,
+        # validation, routing, retries, Thing Description relay.
+
+      - name: Publish Node-RED test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-node-red-reports-${{ github.run_id }}
+          path: node-red/test
+          retention-days: 7
+
+  # ---------------------------------------------------------------
+  # 4. Client PWA Validation and Build (P3)
+  # ---------------------------------------------------------------
+  client-pwa-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js and npm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Client PWA dependencies
+        run: |
+          npm ci
+
+      - name: Run Client PWA tests
+        run: |
+          npm test
+        # Expected: 46 Node.js tests + 12 Vitest component tests
+
+      - name: Build Client PWA
+        run: |
+          npm run build
+        # Produces smart-museum-client.war at pwa-client/deployment/target/
+
+      - name: Verify Client WAR artifact exists
+        run: |
+          if [ ! -s "pwa-client/deployment/target/smart-museum-client.war" ]; then
+            echo "FAIL: Client WAR not found or empty"
+            exit 1
+          fi
+          SIZE=$(wc -c < "pwa-client/deployment/target/smart-museum-client.war")
+          echo "OK: smart-museum-client.war ($SIZE bytes)"
+
+      - name: Publish Client PWA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-client-war-${{ github.run_id }}
+          path: pwa-client/deployment/target/smart-museum-client.war
+          retention-days: 7
+
+      - name: Publish Client test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-client-reports-${{ github.run_id }}
+          path: pwa-client
+          retention-days: 7
+
+  # ---------------------------------------------------------------
+  # 5. Admin PWA Validation and Build (P3)
+  # ---------------------------------------------------------------
+  admin-pwa-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js and npm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Admin PWA dependencies
+        run: |
+          npm ci
+
+      - name: Run Admin PWA tests
+        run: |
+          npm test
+        # Expected: 16 Node.js tests + 43 Vitest component tests
+
+      - name: Build Admin PWA
+        run: |
+          npm run build
+        # Produces smart-museum-admin.war at pwa-admin/deployment/target/
+
+      - name: Verify Admin WAR artifact exists
+        run: |
+          if [ ! -s "pwa-admin/deployment/target/smart-museum-admin.war" ]; then
+            echo "FAIL: Admin WAR not found or empty"
+            exit 1
+          fi
+          SIZE=$(wc -c < "pwa-admin/deployment/target/smart-museum-admin.war")
+          echo "OK: smart-museum-admin.war ($SIZE bytes)"
+
+      - name: Publish Admin PWA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-admin-war-${{ github.run_id }}
+          path: pwa-admin/deployment/target/smart-museum-admin.war
+          retention-days: 7
+
+      - name: Publish Admin test reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-admin-reports-${{ github.run_id }}
+          path: pwa-admin
+          retention-days: 7
+
+  # ---------------------------------------------------------------
+  # 6. Final Integration and Artifact Verification
+  # ---------------------------------------------------------------
+  integration-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [middleware-validation, gateway-agent-validation, node-red-validation, client-pwa-validation, admin-pwa-validation]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all previous job artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Verify all 5 expected WAR artifacts exist
+        run: |
+          echo "=== Checking WAR artifacts ==="
+          ARTIFACTS=(
+            "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/api/target/smart-museum.war"
+            "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/core/target/smart-museum-core.war"
+            "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/iam/target/smart-museum-iam.war"
+            "artifacts/smart-museum-client-war-${{ github.run_id }}/pwa-client/deployment/target/smart-museum-client.war"
+            "artifacts/smart-museum-admin-war-${{ github.run_id }}/pwa-admin/deployment/target/smart-museum-admin.war"
+          )
+          ALL_OK=true
+          for art in "${ARTIFACTS[@]}"; do
+            if [ ! -f "$art" ]; then
+              echo "FAIL: Missing artifact: $art"
+              ALL_OK=false
+            else
+              if [ ! -s "$art" ]; then
+                echo "FAIL: Empty artifact: $art"
+                ALL_OK=false
+              else
+                SIZE=$(wc -c < "$art")
+                echo "OK: $art ($SIZE bytes)"
+                # Compute SHA-256
+                CHECKSUM=$(sha256sum "$art" | awk '{print $1}')
+                echo "  SHA-256: $CHECKSUM"
+                echo "$art:$CHECKSUM" >> checksums.txt
+              fi
+            fi
+          done
+          if [ "$ALL_OK" = "false" ]; then
+            exit 1
+          fi
+
+      - name: Generate release manifest JSON
+        run: |
+          cat > release-manifest.json << MANIFEST_EOF
+          {
+            "git_commit": "${{ github.sha }}",
+            "build_timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
+            "release_id": "smart-museum-ci-${{ github.run_id }}",
+            "artifacts": [
+              {
+                "filename": "smart-museum-core.war",
+                "path": "middleware/core/target/smart-museum-core.war",
+                "size_bytes": $(wc -c < "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/core/target/smart-museum-core.war"),
+                "sha256": "$(sha256sum "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/core/target/smart-museum-core.war" | awk '{print $1}')"
+              },
+              {
+                "filename": "smart-museum-iam.war",
+                "path": "middleware/iam/target/smart-museum-iam.war",
+                "size_bytes": $(wc -c < "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/iam/target/smart-museum-iam.war"),
+                "sha256": "$(sha256sum "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/iam/target/smart-museum-iam.war" | awk '{print $1}')"
+              },
+              {
+                "filename": "smart-museum.war",
+                "path": "middleware/api/target/smart-museum.war",
+                "size_bytes": $(wc -c < "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/api/target/smart-museum.war"),
+                "sha256": "$(sha256sum "artifacts/smart-museum-middleware-wars-${{ github.run_id }}/middleware/api/target/smart-museum.war" | awk '{print $1}')"
+              },
+              {
+                "filename": "smart-museum-client.war",
+                "path": "pwa-client/deployment/target/smart-museum-client.war",
+                "size_bytes": $(wc -c < "artifacts/smart-museum-client-war-${{ github.run_id }}/pwa-client/deployment/target/smart-museum-client.war"),
+                "sha256": "$(sha256sum "artifacts/smart-museum-client-war-${{ github.run_id }}/pwa-client/deployment/target/smart-museum-client.war" | awk '{print $1}')"
+              },
+              {
+                "filename": "smart-museum-admin.war",
+                "path": "pwa-admin/deployment/target/smart-museum-admin.war",
+                "size_bytes": $(wc -c < "artifacts/smart-museum-admin-war-${{ github.run_id }}/pwa-admin/deployment/target/smart-museum-admin.war"),
+                "sha256": "$(sha256sum "artifacts/smart-museum-admin-war-${{ github.run_id }}/pwa-admin/deployment/target/smart-museum-admin.war" | awk '{print $1}')"
+              }
+            ],
+            "job_status": "success"
+          }
+          MANIFEST_EOF
+          cat release-manifest.json
+
+      - name: Publish release manifest and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-museum-release-manifest-${{ github.run_id }}
+          path: |
+            release-manifest.json
+            checksums.txt
+          retention-days: 30
+
+      - name: CI Summary
+        run: |
+          echo "=== Smart Museum Full-Project CI Summary ==="
+          echo "Workflow: ${{ github.workflow }}"
+          echo "Run ID: ${{ github.run_id }}"
+          echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
+          echo "Jobs: middleware-validation, gateway-agent-validation, node-red-validation, client-pwa-validation, admin-pwa-validation, integration-verification"
+          echo "All 5 WAR artifacts verified"
+          echo "Release manifest: smart-museum-release-manifest-${{ github.run_id }}"
+          echo "=============================="

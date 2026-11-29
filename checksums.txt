@@ -1,0 +1,5 @@
+middleware\core\target\smart-museum-core.war:93013e73d93d56fcf963aebcb06680d3f7e87984814cf57ba0eaee1d5eb87f0b
+middleware\iam\target\smart-museum-iam.war:2fe0f8ca85db39c8cf27e77257419f2615d41cc0196b97f78856b93163e2a5d4
+middleware\api\target\smart-museum.war:899da74124d5f80273d3a3a81c7ea6e4ac0c510c8fdf830ccefe7289df64a8c9
+pwa-client\deployment\target\smart-museum-client.war:2ac1d8e895e5383a4e4a09062ff826fe11cf8db7d270a8e5abb76f5499d27cac
+pwa-admin\deployment\target\smart-museum-admin.war:fd0a0597128deec9caca6717afc6be45f942fd16da590975720a74d9a6fb51f9
