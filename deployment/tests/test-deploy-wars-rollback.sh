@@ -61,6 +61,10 @@ deploy "$WORK/rel-c"; [ $? -ne 0 ] && [ "$(running)" = "B smart-museum.war" ] &&
   pt "release C fails, B restored automatically" || ft "release C fails, B restored automatically"
 deploy --rollback && [ "$(running)" = "A smart-museum.war" ] &&
   pt "--rollback after the failed release goes back to A" || ft "--rollback after the failed release goes back to A (running: $(running))"
+(cd "$dep" && sha256sum -c --quiet "$SMART_MUSEUM_BASE/releases/current.sha256") &&
+  [ "$(cat "$SMART_MUSEUM_BASE/releases/current/smart-museum.war")" = "A smart-museum.war" ] &&
+  pt "after --rollback, current and current.sha256 describe the running release" ||
+  ft "after --rollback, current and current.sha256 describe the running release"
 for w in "${WARS[@]}"; do [ -e "$dep/$w.deployed" ] || ft "$w has no .deployed marker"; done
 [ ! -e "$dep/smart-museum.war.failed" ] && pt "no .failed marker left" || ft "no .failed marker left"
 
