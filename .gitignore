@@ -16,3 +16,6 @@ middleware/config/*.properties.local
 # Chaine IoT (P1) : secrets et certificats generes localement
 mosquitto/config/passwd
 mosquitto/certs/
+
+# Release output of deployment/build-linux.sh
+/build/

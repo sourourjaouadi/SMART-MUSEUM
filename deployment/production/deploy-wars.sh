@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # deploy-wars.sh <directory with the five WARs>   deploy, check, restore on failure
 # deploy-wars.sh --rollback                       restore the previous release
+# deploy-wars.sh --check                          health checks only (nothing is deployed)
 # If the directory contains SHA256SUMS, the files must match it.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
@@ -60,6 +61,11 @@ install_all() {
   for w in "${WARS[@]}"; do install_war "$w" "$1/$w" || return 1; done
   check
 }
+
+if [ "${1:-}" = --check ]; then
+  check || exit 1
+  exit 0
+fi
 
 if [ "${1:-}" = --rollback ]; then
   [ -f "$releases/previous/SHA256SUMS" ] || die "There is no previous release."

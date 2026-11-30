@@ -41,14 +41,24 @@ printed. Do not copy them to Git, chat or Vite variables.
 
 ## 3. Build and deploy
 
-On a development PC, then copy the five WARs to the server:
+Versions: Ubuntu 24.04, Java 21 (`openjdk-21-jre-headless` on the server, a JDK 21 to build),
+WildFly 42.0.0.Final (checked by SHA-1 in `setup-server.sh`), MongoDB 7.
 
-```powershell
-.\deployment\build-all.ps1 -ApiBaseUrl https://<API_HOST>/api
-```
+Build the five WARs on Linux (or in Git Bash/WSL) with Java 21, Maven 3.9+ and Node.js 20.19+/22.12+.
+The script runs all tests, builds the PWAs in API mode, verifies every WAR and writes
+`build/release/` with `SHA256SUMS` and `release-manifest.json`:
 
 ```bash
-sudo deployment/production/deploy-wars.sh ~/wars    # optional SHA256SUMS file is verified
+PUBLIC_API_URL=https://<API_HOST>/api bash deployment/build-linux.sh   # default https://api.smartmuseum-iot.me/api
+```
+
+On Windows, `.\deployment\build-all.ps1 -ApiBaseUrl https://<API_HOST>/api` builds the same WARs.
+GitHub Actions (`ci.yml`) runs `build-linux.sh` and publishes the same files as the artifact
+`smart-museum-ci-<run id>`. Copy the directory to the server, then:
+
+```bash
+sudo bash deployment/deploy-linux.sh ~/release     # = deploy-wars.sh; SHA256SUMS is required
+sudo bash deployment/health-linux.sh                # health checks only
 sudo DRY_RUN=1 deployment/production/enable-https.sh  # Let's Encrypt staging check
 sudo deployment/production/enable-https.sh
 ```
@@ -77,4 +87,8 @@ added by branch `feature/p3-demo-workflow`.
 - Restore: `sudo deployment/production/backup-db.sh --restore <file>` (asks for confirmation).
 - Host name change: edit `server.env` and `CORS_ALLOWED_ORIGINS` in `prod.env`, run
   `setup-server.sh`, rebuild the PWAs with the new API URL, deploy, then request a new certificate.
-- The internal certificate is valid for 825 days.
+- The internal certificate is valid for 825 days. The API trusts only this certificate for its HTTPS
+  calls to CORE and IAM (`INTERNAL_TLS_CA_CERT=/etc/smart-museum/tls/internal.crt` in `prod.env`),
+  with host name verification; no JVM-wide trust store is changed.
+- WildFly memory is bounded in `smart-museum-wildfly.service` (`-Xmx1024m`, Metaspace 384 MB);
+  change it with `systemctl edit smart-museum-wildfly` on a smaller or larger server.

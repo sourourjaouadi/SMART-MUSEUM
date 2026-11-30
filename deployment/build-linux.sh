@@ -1,99 +1,160 @@
 #!/usr/bin/env bash
+# Builds, tests and verifies the five Smart Museum WARs on Linux (Ubuntu 24.04, Bash).
 #
-# Smart Museum Linux Build Script
-# Builds all five WAR artifacts for Linux deployment.
-# Requires Maven 3.9+ and Java 21 (Temurin).
-# Does NOT build PWA frontends (Node.js build); those are separate.
+#   deployment/build-linux.sh
 #
-
+# Optional environment:
+#   PUBLIC_API_URL  public API base URL compiled into the PWAs, https://<api-host>/api
+#                   (default https://api.smartmuseum-iot.me/api). Passed to Vite as VITE_API_BASE_URL,
+#                   with VITE_DATA_MODE=api: the WARs never contain the demo mode.
+#   ARTIFACT_DIR    output directory (default <repository>/build/release)
+#   SKIP_TESTS=1    skip the Maven and PWA tests (local trials only, never for a release)
+#
+# Requirements: Java 21 (JDK), Maven 3.9+, Node.js 20.19+ or 22.12+ with npm, sha256sum, and unzip or jar.
+#
+# Output in ARTIFACT_DIR: smart-museum.war, smart-museum-core.war, smart-museum-iam.war,
+# smart-museum-client.war, smart-museum-admin.war, SHA256SUMS (the format checked by
+# deployment/production/deploy-wars.sh) and release-manifest.json. No secret is read or written:
+# the WARs get their configuration from /etc/smart-museum/prod.env on the server.
+# Any failure stops the script with a non-zero exit status.
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LOG_DIR="${REPO_ROOT}/deployment/logs"
-mkdir -p "$LOG_DIR"
+REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+PUBLIC_API_URL=${PUBLIC_API_URL:-https://api.smartmuseum-iot.me/api}
+ARTIFACT_DIR=${ARTIFACT_DIR:-$REPO_ROOT/build/release}
+SKIP_TESTS=${SKIP_TESTS:-0}
 
-log() {
-    echo "[$(date -Iseconds)] $*" | tee -a "$LOG_DIR/build.log"
-}
-
-abort() {
-    echo "ERROR: $*" >&2
-    exit 1
-}
-
-# ---- Prerequisites ----
-if ! command -v mvn &>/dev/null; then
-    abort "Maven not found in PATH. Install Maven 3.9+ and ensure 'mvn' is available."
-fi
-
-if ! command -v java &>/dev/null; then
-    abort "Java not found in PATH. Java 21 (Temurin/HotSpot) is required."
-fi
-
-java_version=$(java -version 2>&1 | head -1)
-log "Java runtime: $java_version"
-
-# ---- Build middleware modules ----
-log "Building middleware/core..."
-cd "$REPO_ROOT/middleware/core"
-mvn -B clean package -q 2>&1 | tee "$LOG_DIR/core.log"
-if [ $? -ne 0 ]; then
-    abort "Middleware core build FAILED. See $LOG_DIR/core.log"
-fi
-log "Middleware core build OK."
-
-log "Building middleware/iam..."
-cd "$REPO_ROOT/middleware/iam"
-mvn -B clean package -q 2>&1 | tee "$LOG_DIR/iam.log"
-if [ $? -ne 0 ]; then
-    abort "Middleware IAM build FAILED. See $LOG_DIR/iam.log"
-fi
-log "Middleware IAM build OK."
-
-log "Building middleware/api..."
-cd "$REPO_ROOT/middleware/api"
-mvn -B clean package -q 2>&1 | tee "$LOG_DIR/api.log"
-if [ $? -ne 0 ]; then
-    abort "Middleware API build FAILED. See $LOG_DIR/api.log"
-fi
-log "Middleware API build OK."
-
-# ---- Build PWAs (frontend) ----
-# The PWAs require Node.js and are built separately. This script only
-# builds the Java WARs. The PWA WARs are expected to already exist
-# under pwa-client/deployment/target/ and pwa-admin/deployment/target/.
-log "Checking PWA WAR artifacts..."
-for war in smart-museum-client.war smart-museum-admin.war; do
-    if [ ! -f "pwa-client/deployment/target/$war" ] && [ ! -f "pwa-admin/deployment/target/$war" ]; then
-        log "WARNING: PWA WAR artifact $war not found. "
-        log "  Expected at pwa-client/deployment/target/ or pwa-admin/deployment/target/"
-        log "  Build PWAs separately with: npm run build (per PWA module)"
-    fi
-done
-log "PWA artifact check complete."
-
-# ---- Collect WAR artifacts ----
-log "Collecting all five WAR artifacts..."
-ARTIFACTS=(
-    "middleware/core/target/smart-museum-core.war"
-    "middleware/iam/target/smart-museum-iam.war"
-    "middleware/api/target/smart-museum.war"
-    "pwa-client/deployment/target/smart-museum-client.war"
-    "pwa-admin/deployment/target/smart-museum-admin.war"
+# Five WARs: name in the release, then the path where its build writes it.
+WARS=(smart-museum-core.war smart-museum-iam.war smart-museum.war smart-museum-client.war smart-museum-admin.war)
+declare -A SOURCE=(
+  [smart-museum-core.war]=middleware/core/target/smart-museum-core.war
+  [smart-museum-iam.war]=middleware/iam/target/smart-museum-iam.war
+  [smart-museum.war]=middleware/api/target/smart-museum.war
+  [smart-museum-client.war]=pwa-client/deployment/target/smart-museum-client.war
+  [smart-museum-admin.war]=pwa-admin/deployment/target/smart-museum-admin.war
 )
 
-for war in "${ARTIFACTS[@]}"; do
-    full_path="$REPO_ROOT/$war"
-    if [ ! -f "$full_path" ]; then
-        abort "Required WAR not found: $war (looking at $full_path)"
-    fi
-    log "  OK: $war ($(stat -c %s "$full_path") bytes)"
+log() { printf '[build-linux] %s\n' "$*"; }
+die() { printf '[build-linux] ERROR: %s\n' "$*" >&2; exit 1; }
+
+version_at_least() { # version_at_least <actual> <minimum>, dotted numbers
+  [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$2" ]
+}
+
+# ---- 1. Prerequisites -------------------------------------------------------------------------
+command -v java > /dev/null || die "Java 21 is required: java was not found."
+java_version=$(java -XshowSettings:properties -version 2>&1 | awk -F' = ' '/java.specification.version/ {print $2}' | tr -d '\r')
+[ "$java_version" = 21 ] || die "Java 21 is required (found Java ${java_version:-unknown})."
+command -v mvn > /dev/null || die "Maven 3.9+ is required: mvn was not found."
+maven_version=$(mvn -v 2>/dev/null | awk '/^Apache Maven/ {print $3; exit}' | tr -d '\r')
+version_at_least "${maven_version:-0}" 3.9.0 || die "Maven 3.9+ is required (found ${maven_version:-unknown})."
+{ command -v node > /dev/null && command -v npm > /dev/null; } || die "Node.js and npm are required."
+node_version=$(node -p 'process.versions.node' | tr -d '\r')
+if ! { version_at_least "$node_version" 22.12.0 || { [ "${node_version%%.*}" = 20 ] && version_at_least "$node_version" 20.19.0; }; }; then
+  die "Node.js 20.19+ or 22.12+ is required by Vite 7 (found $node_version)."
+fi
+command -v sha256sum > /dev/null || die "sha256sum is required."
+if command -v unzip > /dev/null; then zip_list() { unzip -Z1 "$1"; }; zip_test() { unzip -tq "$1" > /dev/null; }
+elif command -v jar > /dev/null; then zip_list() { jar tf "$1"; }; zip_test() { jar tf "$1" > /dev/null; }
+else die "unzip or jar is required to verify the WARs."; fi
+
+[[ "$PUBLIC_API_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/api$ ]] \
+  || die "PUBLIC_API_URL must look like https://<api-host>/api (got: $PUBLIC_API_URL)."
+case "$SKIP_TESTS" in 0 | 1) ;; *) die "SKIP_TESTS must be 0 or 1." ;; esac
+
+log "Java $java_version, Maven $maven_version, Node.js $node_version"
+log "PWA API URL: $PUBLIC_API_URL (VITE_DATA_MODE=api)"
+[ "$SKIP_TESTS" = 0 ] || log "WARNING: tests are skipped; do not deploy this build."
+
+# ---- 2. Middleware: contracts JAR, CORE, IAM and API WARs ---------------------------------------
+cd "$REPO_ROOT"
+if [ "$SKIP_TESTS" = 0 ]; then
+  log "Middleware: mvn clean verify (tests included)"
+  mvn -B -ntp -f middleware/pom.xml clean verify
+else
+  log "Middleware: mvn clean package (tests skipped)"
+  mvn -B -ntp -f middleware/pom.xml clean package -DskipTests
+fi
+
+# ---- 3. PWAs: clean install from the lockfile, tests, API-mode build, static WAR -----------------
+for app in client admin; do
+  dir="$REPO_ROOT/pwa-$app"
+  log "PWA $app: npm ci"
+  (cd "$dir" && npm ci --no-audit --no-fund)
+  if [ "$SKIP_TESTS" = 0 ]; then
+    log "PWA $app: npm test (mock mode, as in development)"
+    (cd "$dir" && VITE_DATA_MODE=mock npm test)
+  fi
+  log "PWA $app: production build"
+  rm -rf -- "${dir:?}/dist"
+  (cd "$dir" && VITE_DATA_MODE=api VITE_API_BASE_URL="$PUBLIC_API_URL" npm run build)
+  for file in index.html manifest.webmanifest service-worker.js; do
+    [ -s "$dir/dist/$file" ] || die "pwa-$app/dist/$file is missing after the build."
+  done
+  grep -qF "$PUBLIC_API_URL" "$dir"/dist/assets/*.js || die "pwa-$app: the bundle does not contain $PUBLIC_API_URL."
+  for text in "Continue with demo data" "localhost:8080" "smartmuseum.test"; do
+    [[ "$PUBLIC_API_URL" == *"$text"* ]] && continue
+    if grep -lF "$text" "$dir"/dist/assets/*.js > /dev/null; then die "pwa-$app: '$text' must not be in the production bundle."; fi
+  done
+  log "PWA $app: WAR"
+  mvn -B -ntp -f "pwa-$app/deployment/pom.xml" clean package
 done
 
-log ""
-log "=== BUILD COMPLETE ==="
-log "All five WAR artifacts are present:"
-for war in "${ARTIFACTS[@]}"; do
-    echo "  $war"
+# ---- 4. Collect and verify the five WARs ----------------------------------------------------------
+if [ -e "$ARTIFACT_DIR" ] && [ ! -d "$ARTIFACT_DIR" ]; then die "$ARTIFACT_DIR exists and is not a directory."; fi
+mkdir -p "$ARTIFACT_DIR"
+# Only the files this script writes are replaced; anything else in the directory is left alone.
+for name in "${WARS[@]}" SHA256SUMS release-manifest.json; do rm -f -- "${ARTIFACT_DIR:?}/$name"; done
+
+for war in "${WARS[@]}"; do
+  src="$REPO_ROOT/${SOURCE[$war]}"
+  [ -s "$src" ] || die "${SOURCE[$war]} is missing or empty."
+  zip_test "$src" || die "${SOURCE[$war]} is not a valid WAR (ZIP) file."
+  entries=$(zip_list "$src" | tr -d '\r')
+  case "$war" in
+    smart-museum-client.war | smart-museum-admin.war) required="index.html manifest.webmanifest service-worker.js WEB-INF/jboss-web.xml WEB-INF/web.xml" ;;
+    *) required="WEB-INF/jboss-web.xml WEB-INF/beans.xml"
+       grep -qE '^WEB-INF/lib/smart-museum-contracts-[^/]+\.jar$' <<< "$entries" \
+         || die "$war does not contain the shared contracts JAR (WEB-INF/lib/smart-museum-contracts-*.jar)." ;;
+  esac
+  for entry in $required; do
+    grep -qxF "$entry" <<< "$entries" || die "$war does not contain $entry."
+  done
+  if grep -qE '(^|/)(\.env|prod\.env|mongo\.env)$|\.p12$|\.key$' <<< "$entries"; then
+    die "$war contains an environment file or a private key."
+  fi
+  cp -- "$src" "$ARTIFACT_DIR/$war"
+  log "OK $war ($(wc -c < "$ARTIFACT_DIR/$war" | tr -d ' ') bytes)"
 done
-log "Log directory: $LOG_DIR"
+
+(cd "$ARTIFACT_DIR" && sha256sum "${WARS[@]}" > SHA256SUMS && sha256sum -c --quiet SHA256SUMS) \
+  || die "SHA256SUMS could not be written or verified."
+
+# ---- 5. Release manifest ----------------------------------------------------------------------------
+commit=$(git -C "$REPO_ROOT" rev-parse HEAD 2> /dev/null || echo unknown)
+dirty=false
+if [ "$commit" != unknown ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2> /dev/null)" ]; then dirty=true; fi
+{
+  printf '{\n'
+  printf '  "release": "smart-museum",\n'
+  printf '  "git_commit": "%s",\n' "$commit"
+  printf '  "git_tracked_changes": %s,\n' "$dirty"
+  printf '  "built_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '  "java": "%s",\n  "node": "%s",\n' "$java_version" "$node_version"
+  printf '  "public_api_url": "%s",\n  "pwa_data_mode": "api",\n' "$PUBLIC_API_URL"
+  printf '  "tests_skipped": %s,\n' "$([ "$SKIP_TESTS" = 1 ] && echo true || echo false)"
+  printf '  "artifacts": [\n'
+  last=$((${#WARS[@]} - 1))
+  for i in "${!WARS[@]}"; do
+    war=${WARS[$i]}
+    printf '    {"file": "%s", "size_bytes": %s, "sha256": "%s"}%s\n' "$war" \
+      "$(wc -c < "$ARTIFACT_DIR/$war" | tr -d ' ')" "$(sha256sum "$ARTIFACT_DIR/$war" | cut -d' ' -f1)" \
+      "$([ "$i" -lt "$last" ] && echo , || true)"
+  done
+  printf '  ]\n}\n'
+} > "$ARTIFACT_DIR/release-manifest.json"
+
+log "Release ready in $ARTIFACT_DIR:"
+(cd "$ARTIFACT_DIR" && cat SHA256SUMS)
+[ "$dirty" = false ] || log "WARNING: built from a working tree with uncommitted changes to tracked files."
+log "Deploy on the server with: sudo deployment/production/deploy-wars.sh <directory with these files>"
