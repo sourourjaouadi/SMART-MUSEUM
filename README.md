@@ -499,12 +499,11 @@ A healthy middleware does not prove that the physical IoT chain works: the gatew
 - Local WildFly deployment over HTTPS on the standard ports, with build, deployment, rollback and acceptance scripts.
 - Production on AWS: HTTPS on the three public names, five WARs deployed, MongoDB on an encrypted volume, daily backups kept 14 days, restore, deployment, rollback and reboot tested on the live server (evidence: [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md)).
 - Simulated gateway → Mosquitto → Node-RED → production API: discovery, ADMIN approval and live readings in the Client PWA.
-- GitHub Actions CI for every component.
+- GitHub Actions CI for every component, and CD: the manual `deploy.yml` workflow deploys a verified CI release after approval in the protected `production` environment, and rolls back by redeploying an earlier release (both verified on 30 November).
 
 ### Not yet connected
 
 - A real BME280 has not yet sent data to production (live readings are simulated).
-- The GitHub `deploy.yml` workflow needs the `production` environment, its secrets and SSH access from GitHub to the server before it can run; deployments are done with `deployment/deploy-linux.sh` on the server meanwhile.
 - The device status published on MQTT is not yet consumed by the middleware.
 - The Admin PWA user list and threshold management have no middleware endpoint yet.
 - Alerts are not implemented (placeholder panel in the client PWA).

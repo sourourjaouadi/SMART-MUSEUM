@@ -91,6 +91,23 @@ arriere"): `--rollback` did not update `releases/current` and `current.sha256`, 
 check `release-recorded` would fail after a rollback. The server runs `7f05d5c`, before this fix;
 the next deployment brings it.
 
+### GitHub CD (`deploy.yml`)
+
+| Run | CI release | Result |
+|---|---|---|
+| 46529838080 (22:43 UTC) | 46520161149, commit `e1dd4c4` | PASS: verified, approved in `production`, deployed, health checks passed |
+| rollback (22:49 UTC) | 46517269469, commit `83fe0db` (previous release) | PASS: redeployed, running WARs equal the recorded release |
+
+How it reaches the server: the job signs in to AWS with GitHub OIDC (role
+`smart-museum-github-deploy-sg`, trusted only for this repository's `production` environment),
+reads the deploy key from Parameter Store, opens port 22 for the runner's `/32` only, deploys with
+`m6-deploy.sh`, and a final `if: always()` step removes the rule. After both runs the security
+group allowed SSH only from the administrator addresses; acceptance 42/42; live data still flowing.
+
+Fixed while setting it up: `m6-deploy.sh` called its helpers at a wrong path; the release upload
+wrote as `ubuntu` into a root-only folder; the trust condition needed GitHub's subject with IDs
+(`repo:sourourjaouadi@202415765/SMART-MUSEUM@1432315297:environment:production`).
+
 ### Reboot test
 
 `systemctl reboot` at 20:58 UTC. API answering 31 s after boot; WildFly, Nginx, Docker,
@@ -133,17 +150,15 @@ M5 readiness 10, M6 11, rollback 7), secret scan and workflow checks OK.
 |---|---|---|
 | M4 Provisioning | Verified | section 1; remove the temporary SSH rule |
 | M5 Bootstrap and hardening | Verified on the server | section 2, acceptance 42/42, reboot test passed |
-| M6 CI/CD and release | Release, deployment and rollback verified on the server | section 5; the GitHub `deploy.yml` path needs the `production` environment and secrets |
+| M6 CI/CD and release | **Verified**: GitHub deployment and rollback | section 5 |
 | M7 DNS and HTTPS | Verified | section 3 |
 | M8 Application and IoT | Verified with the simulated gateway | section 4; real BME280 pending (P1) |
 | M9 Acceptance and demo | Mostly verified | backup/restore and reboot done; real-device test and demo rehearsal remain |
 
 ## 9. Remaining
 
-- `deploy.yml` (GitHub CD): `m6-deploy.sh` called its two helper scripts at a wrong path (fixed on
-  branch `docs/production-readme`, with a test); the server checkout, deploy key, SSH reachability
-  from GitHub and the `production` environment are still to configure
-  (`deployment/production/README.md`, M6).
+- The GitHub secret `SSH_DEPLOY_KEY` does not hold a valid key (the workflow falls back to
+  Parameter Store): delete or correct it.
 - Real BME280 on the Raspberry Pi sending to production (P1), and a production MQTT broker if the
   gateway must connect over the internet (8883 is closed by design today).
 - GitHub `production` environment (reviewers, SSH key, pinned host key) for the protected `deploy.yml`.
