@@ -160,9 +160,15 @@ jobs:
           [ -n "$SSH_DEPLOY_KEY" ] || { echo "::error::SSH_DEPLOY_KEY is not configured."; exit 1; }
           [ -n "$WILDFLY_SSH_KNOWN_HOSTS" ] || { echo "::error::WILDFLY_SSH_KNOWN_HOSTS is not configured."; exit 1; }
           install -d -m 700 ~/.ssh
-          printf '%s\n' "$SSH_DEPLOY_KEY" > ~/.ssh/deploy_key
-          printf '%s\n' "$WILDFLY_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # Secrets pasted from Windows may carry CR characters; OpenSSH refuses them.
+          printf '%s\n' "$SSH_DEPLOY_KEY" | tr -d '\r' > ~/.ssh/deploy_key
+          printf '%s\n' "$WILDFLY_SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+          # Public fingerprints only: compare with the key in the server's authorized_keys.
+          ssh-keygen -y -f ~/.ssh/deploy_key > ~/.ssh/deploy_key.pub \
+            || { echo "::error::SSH_DEPLOY_KEY is not a valid private key (paste the whole file, BEGIN and END lines included)."; exit 1; }
+          echo "::notice title=Deploy key fingerprint::$(ssh-keygen -lf ~/.ssh/deploy_key.pub)"
+          echo "::notice title=Pinned server key::$(ssh-keygen -lf ~/.ssh/known_hosts)"
 
       # SSH (22) is open only to administrator addresses. The job signs in to AWS with GitHub OIDC
       # (role limited to this security group), opens 22 for this runner's address only, and the
