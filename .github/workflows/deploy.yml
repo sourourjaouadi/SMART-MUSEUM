@@ -167,6 +167,16 @@ jobs:
       # SSH (22) is open only to administrator addresses. The job signs in to AWS with GitHub OIDC
       # (role limited to this security group), opens 22 for this runner's address only, and the
       # last step always closes it again, even if the deployment fails or is cancelled.
+      # Prints only the public claims AWS checks (sub, aud, repository); the token itself is never shown.
+      - name: Show the OIDC identity presented to AWS
+        run: |
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          payload=$(cut -d. -f2 <<< "$token" | tr '_-' '/+')
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+          base64 -d <<< "$payload" | jq '{sub, aud, repository, environment, ref}'
+          echo "::notice title=OIDC subject::$(base64 -d <<< "$payload" | jq -r .sub)"
+
       - name: Sign in to AWS (GitHub OIDC, short-lived)
         uses: aws-actions/configure-aws-credentials@v4
         with:
