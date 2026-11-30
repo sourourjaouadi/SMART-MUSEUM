@@ -1,8 +1,8 @@
 # Production server
 
-One Ubuntu 24.04 VM: Nginx (HTTPS), WildFly (five WARs) and MongoDB. Only 22, 80, 443 and
-8883 are public. WildFly (8180), CORE/IAM (8443), management (9990) and MongoDB (27017)
-listen on loopback. Mosquitto and Node-RED: see [`mosquitto/README.md`](../../mosquitto/README.md).
+One Ubuntu 24.04 VM: Nginx (HTTPS), WildFly (five WARs) and MongoDB. Only 22, 80 and 443 are
+public (plus 8883 if `ENABLE_MQTT=1`). WildFly (8180), CORE/IAM (8443), management (9990) and
+MongoDB (27017) listen on loopback. Mosquitto and Node-RED: see [`mosquitto/README.md`](../../mosquitto/README.md).
 
 ## Status
 
@@ -15,10 +15,45 @@ Admin to Client workflow.
 firewall, systemd start), `enable-https.sh` (Let's Encrypt) and the MQTT broker. The WARs of
 the rehearsal were built from branch `feature/p3-demo-workflow`.
 
+## 0. Provision the VM on AWS (M4)
+
+`deployment/aws/m4-provision.sh` (AWS CLI v2) creates the single VM of the M1 architecture in
+`eu-north-1`: Ubuntu 24.04 `c7i-flex.large` (2 vCPU, 4 GiB; allowed on an AWS Free plan account,
+unlike `t3.medium`), encrypted gp3 root (20 GiB) and **data** (20 GiB, kept on termination) volumes,
+a security group (22 from your IP only, 80, 443; 8883 only with `ENABLE_MQTT=1`), an imported key
+pair, an Elastic IP and, first of all, a monthly AWS Budget with e-mail alerts.
+
+```bash
+mkdir -p ~/.smart-museum && cp deployment/aws/m4.env.example ~/.smart-museum/m4.env   # outside the repo
+bash deployment/aws/m4-provision.sh plan                  # no AWS call: resources and monthly cost
+bash deployment/aws/m4-provision.sh preflight             # read-only: account, eligibility, AMI, AZ
+bash deployment/aws/m4-provision.sh apply --confirm-cost  # creates what is missing; typed confirmation
+bash deployment/aws/m4-provision.sh verify                # M4 acceptance, incl. SSH (SSH_PRIVATE_KEY_FILE)
+bash deployment/aws/m4-provision.sh stop                  # when not working: saves the instance hours
+```
+
+Credits are spent at on-demand rates: about 74 USD/month if the instance runs all the time, about
+8 USD/month when stopped (EBS and the public IPv4 are billed while stopped). Stop it when idle.
+
 ## 1. Server and names
 
-- VM with a public IP, Ubuntu 24.04, 4 GB of RAM recommended, SSH key sign-in.
-- Open 22, 80, 443 and 8883 in the **cloud provider** firewall too.
+- VM with a public IP, Ubuntu 24.04 x86_64, 2 vCPU and 4 GB of RAM minimum, SSH key sign-in.
+  Memory budget: WildFly about 1.6 GB (heap 1 GB + Metaspace 384 MB + threads), MongoDB 1.5 GB
+  container limit (WiredTiger cache 1 GB), OS, Docker and Nginx about 0.7 GB.
+- Two disks: the root disk (16 GB or more) and a **separate data volume for MongoDB** (20 GB or
+  more), prepared and mounted on `/srv/smart-museum` before `setup-server.sh`:
+
+  ```bash
+  sudo bash deployment/production/prepare-data-volume.sh --volume-id vol-...           # inspect only
+  sudo bash deployment/production/prepare-data-volume.sh --volume-id vol-... --format  # empty disk only
+  ```
+
+  It formats only an empty, unmounted, unpartitioned non-root disk after you type its path, adds
+  it to `/etc/fstab` by UUID (`nofail`) and mounts it; a rerun never reformats. `setup-server.sh`
+  refuses to put MongoDB data on the root disk and creates a 2 GB swap file (`SWAP_SIZE`). Back up
+  the data volume with snapshots in addition to `backup-db.sh`.
+- Open 22 (your IP only), 80 and 443 in the **cloud provider** firewall too; 8883 only if
+  Mosquitto runs on the server.
 - Three names pointing to that IP. A bought domain is not required:
   - **DuckDNS** (free): create three names, for example `<team>-client`, `<team>-admin` and
     `<team>-api` under `duckdns.org`. It is on the Public Suffix List, so the Let's Encrypt
@@ -32,7 +67,7 @@ the rehearsal were built from branch `feature/p3-demo-workflow`.
 git clone https://github.com/sourourjaouadi/SMART-MUSEUM.git && cd SMART-MUSEUM
 sudo mkdir -p /etc/smart-museum
 sudo cp deployment/production/server.env.example /etc/smart-museum/server.env
-sudo nano /etc/smart-museum/server.env          # the three names and a contact email
+sudo nano /etc/smart-museum/server.env          # names, email, MONGO_DATA_DIR, ENABLE_MQTT
 sudo deployment/production/setup-server.sh      # asks for the first ADMIN account
 ```
 
@@ -44,27 +79,37 @@ printed. Do not copy them to Git, chat or Vite variables.
 Versions: Ubuntu 24.04, Java 21 (`openjdk-21-jre-headless` on the server, a JDK 21 to build),
 WildFly 42.0.0.Final (checked by SHA-1 in `setup-server.sh`), MongoDB 7.
 
-Build the five WARs on Linux (or in Git Bash/WSL) with Java 21, Maven 3.9+ and Node.js 20.19+/22.12+.
-The script runs all tests, builds the PWAs in API mode, verifies every WAR and writes
-`build/release/` with `SHA256SUMS` and `release-manifest.json`:
+**Deployable releases come from CI.** GitHub Actions (`ci.yml`) runs `deployment/build-linux.sh`
+on a clean checkout (all tests, PWAs in API mode, five verified WARs) and publishes the artifact
+`smart-museum-ci-<run id>`: five WARs, `SHA256SUMS` and `release-manifest.json` (version 2: commit,
+`source_dirty`, `build_origin=ci` with the run id, workflow, event and ref). Only a **push run on
+`main`** is deployable; check it with the manual `deploy.yml` workflow (input `ci_run_id`), then
+copy the artifact to the server and run:
 
 ```bash
-PUBLIC_API_URL=https://<API_HOST>/api bash deployment/build-linux.sh   # default https://api.smartmuseum-iot.me/api
-```
-
-On Windows, `.\deployment\build-all.ps1 -ApiBaseUrl https://<API_HOST>/api` builds the same WARs.
-GitHub Actions (`ci.yml`) runs `build-linux.sh` and publishes the same files as the artifact
-`smart-museum-ci-<run id>`. Copy the directory to the server, then:
-
-```bash
-sudo bash deployment/deploy-linux.sh ~/release     # = deploy-wars.sh; SHA256SUMS is required
-sudo bash deployment/health-linux.sh                # health checks only
-sudo DRY_RUN=1 deployment/production/enable-https.sh  # Let's Encrypt staging check
+sudo bash deployment/deploy-linux.sh ~/release --expected-commit <sha>  # verifies, then deploy-wars.sh
+sudo bash deployment/production/runtime-acceptance.sh                   # M5 acceptance (read-only)
+sudo bash deployment/health-linux.sh                                    # health checks only
+sudo DRY_RUN=1 deployment/production/enable-https.sh                    # Let's Encrypt staging check
 sudo deployment/production/enable-https.sh
 ```
 
-`deploy-wars.sh` deploys CORE, IAM, API, Client, Admin, checks their health, and restores
-the previous release if anything fails. Undo a release with `deploy-wars.sh --rollback`.
+`deploy-linux.sh` refuses (before touching WildFly) a package with a missing, extra, stale or
+tampered WAR, a missing manifest, uncommitted sources, skipped tests or a non-CI origin.
+`--allow-local` accepts a `build-linux.sh` package made outside CI, still only from committed
+sources with tests. `deploy-wars.sh` deploys CORE, IAM, API, Client, Admin, checks their health,
+and restores the previous release if anything fails. Undo a release with `deploy-linux.sh --rollback`.
+
+Local build (Linux, Git Bash or WSL; Java 21, Maven 3.9+, Node.js 20.19+/22.12+, git, Python 3.8+):
+
+```bash
+PUBLIC_API_URL=https://<API_HOST>/api bash deployment/build-linux.sh   # default https://api.smartmuseum-iot.me/api
+bash deployment/m3-validate.sh                                         # build + all checks, evidence in build/m3-evidence/
+```
+
+A local build from a working tree with changes is marked `source_dirty=true` and can never be
+deployed. `.\deployment\build-all.ps1` (Windows) is for DEV only: its WARs have no provenance
+manifest and `deploy-linux.sh` refuses them.
 
 After the first ADMIN sign-in, remove the three `BOOTSTRAP_ADMIN_*` lines from
 `/etc/smart-museum/prod.env` and run `sudo systemctl restart smart-museum-wildfly`.
@@ -74,7 +119,8 @@ After the first ADMIN sign-in, remove the three `BOOTSTRAP_ADMIN_*` lines from
 ```bash
 curl -fsS https://<API_HOST>/api/health            # "UP" for status and mongo
 curl -s -o /dev/null -w '%{http_code}\n' https://<API_HOST>/core/health   # must be 404
-sudo ss -ltn                                       # only 22, 80, 443, 8883 off loopback
+sudo ss -ltn                                       # only 22, 80, 443 (+8883) off loopback
+sudo bash deployment/production/runtime-acceptance.sh   # every check PASS; JSON in /var/log/smart-museum/
 sudo journalctl -u smart-museum-wildfly -n 50
 ```
 
@@ -92,3 +138,6 @@ added by branch `feature/p3-demo-workflow`.
   with host name verification; no JVM-wide trust store is changed.
 - WildFly memory is bounded in `smart-museum-wildfly.service` (`-Xmx1024m`, Metaspace 384 MB);
   change it with `systemctl edit smart-museum-wildfly` on a smaller or larger server.
+- MongoDB memory is bounded by `MONGO_WT_CACHE_GB` (WiredTiger cache, default 1) and
+  `MONGO_MEM_LIMIT` (container, default 1536m) in `server.env`; on 8 GB, use `-Xmx2048m`, 2 and 3g.
+- The internal certificate is read once per WildFly start: after renewing it, restart WildFly.
