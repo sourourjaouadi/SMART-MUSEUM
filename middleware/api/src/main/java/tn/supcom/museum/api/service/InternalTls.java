@@ -40,6 +40,9 @@ import java.util.function.Function;
  * addition to the host name verification of the HTTP client. Nothing here disables a check.
  *
  * <p>When the variable is not set (DEV over plain HTTP), the JAX-RS client keeps its default trust.
+ *
+ * <p>The context is built once per certificate path and reused: after renewing the certificate file,
+ * restart WildFly so that the new certificate is loaded.
  */
 public final class InternalTls {
     public static final String CA_CERT_VARIABLE = "INTERNAL_TLS_CA_CERT";
