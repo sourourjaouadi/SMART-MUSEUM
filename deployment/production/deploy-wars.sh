@@ -76,6 +76,7 @@ if [ "${1:-}" = --rollback ]; then
 fi
 
 source=${1:?directory with the five WARs}
+source=$(cd "$source" && pwd)
 for w in "${WARS[@]}"; do [ -s "$source/$w" ] || die "$source/$w is missing or empty."; done
 # Checksums are mandatory. Releases come through deployment/deploy-linux.sh, which also verifies
 # the provenance manifest (CI build, committed sources, tests) before calling this script.
@@ -98,6 +99,7 @@ if ! install_all "$source"; then
   die "Deployment failed; the previous release was restored."
 fi
 (cd "$target" && sha256sum "${WARS[@]}") | tee "$releases/current.sha256"
+ln -sfn "$source" "$releases/current"
 # Keep the 5 most recent backups (and always the one "previous" points to).
 keep=$(readlink -f "$releases/previous" 2> /dev/null || true)
 find "$releases" -maxdepth 1 -type d -name 'backup-*' -printf '%f\n' | sort -r | tail -n +6 | while read -r old; do

@@ -1,9 +1,9 @@
 name: Smart Museum Production CD
 
-# Manual only (workflow_dispatch). M3 scope: retrieve and verify the release package of a
-# successful "Smart Museum Full-Project CI" run (ci.yml). Nothing is deployed and no server
-# secret is used yet: the SSH deployment job (environment "production" with required reviewers,
-# host and key secrets, deployment/deploy-linux.sh on the server) is added in M6.
+# Manual only (workflow_dispatch). M6 retrieves and verifies a release package from a successful
+# "Smart Museum Full-Project CI" run (ci.yml), then an explicitly confirmed job can deploy it over
+# SSH to the protected "production" GitHub environment. Deployment settings remain account-level
+# responsibilities: environment reviewers and branch restrictions must be configured in GitHub.
 #
 # Accepted source (anything else is refused before the download):
 #   a completed, successful run of .github/workflows/ci.yml, triggered by a push to main of this
@@ -28,6 +28,15 @@ on:
         required: false
         type: string
         default: ""
+      confirm:
+        description: 'Type DEPLOY to permit production deployment'
+        required: true
+        type: string
+      server_repo_dir:
+        description: Repository checkout on the server
+        required: true
+        type: string
+        default: /srv/smart-museum/SMART-MUSEUM
 
 permissions:
   contents: read
@@ -42,6 +51,8 @@ jobs:
     name: Retrieve and verify the release package
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.run.outputs.sha }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -107,5 +118,61 @@ jobs:
             echo '```'
             cat release/SHA256SUMS
             echo '```'
-            echo "**Not deployed.** The SSH deployment to the server is implemented in M6."
+            echo "**Verified only.** The protected deployment job requires confirmation and production environment approval."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy verified release to production
+    needs: verify-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Require explicit deployment confirmation
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          SERVER_REPO_DIR: ${{ inputs.server_repo_dir }}
+        run: |
+          [ "$CONFIRM" = DEPLOY ] || { echo "::error::Set confirm to the exact value DEPLOY."; exit 1; }
+          [[ "$SERVER_REPO_DIR" =~ ^/srv/smart-museum/[A-Za-z0-9._/-]+$ ]] \
+            || { echo "::error::server_repo_dir must be a safe absolute /srv/smart-museum path."; exit 1; }
+
+      - name: Download the verified CI artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: smart-museum-ci-${{ inputs.ci_run_id }}
+          path: release
+          run-id: ${{ inputs.ci_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Configure deployment SSH
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+          WILDFLY_SSH_KNOWN_HOSTS: ${{ secrets.WILDFLY_SSH_KNOWN_HOSTS }}
+        run: |
+          [ -n "$SSH_DEPLOY_KEY" ] || { echo "::error::SSH_DEPLOY_KEY is not configured."; exit 1; }
+          [ -n "$WILDFLY_SSH_KNOWN_HOSTS" ] || { echo "::error::WILDFLY_SSH_KNOWN_HOSTS is not configured."; exit 1; }
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_DEPLOY_KEY" > ~/.ssh/deploy_key
+          printf '%s\n' "$WILDFLY_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
+
+      - name: Stage and deploy on the production server
+        env:
+          RUN_ID: ${{ inputs.ci_run_id }}
+          SERVER_HOST: ${{ secrets.WILDFLY_SSH_HOST }}
+          SERVER_USER: ${{ vars.WILDFLY_SSH_USER || 'ubuntu' }}
+          SERVER_REPO_DIR: ${{ inputs.server_repo_dir }}
+        run: |
+          [ -n "$SERVER_HOST" ] || { echo "::error::WILDFLY_SSH_HOST is not configured."; exit 1; }
+          [[ "$SERVER_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || { echo "::error::Invalid deployment SSH user."; exit 1; }
+          stage="/srv/smart-museum/incoming/$RUN_ID"
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "$SERVER_USER@$SERVER_HOST" "sudo install -d -m 700 '$stage' && sudo find '$stage' -mindepth 1 -maxdepth 1 -exec rm -rf -- {} \\;"
+          scp -i ~/.ssh/deploy_key -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            release/* "$SERVER_USER@$SERVER_HOST:$stage/"
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "$SERVER_USER@$SERVER_HOST" "sudo bash '$SERVER_REPO_DIR/deployment/production/m6-deploy.sh' --release-dir '$stage' --expected-commit '${{ needs.verify-release.outputs.sha }}' --ci-run-id '$RUN_ID' --repository '${GITHUB_REPOSITORY}'"
