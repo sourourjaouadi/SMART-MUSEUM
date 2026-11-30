@@ -94,32 +94,39 @@ Notes on the diagram:
 6. The measurement is stored in MongoDB through a Jakarta Data repository. A repeated `measurementId` is ignored (HTTP 200); a new one is accepted (HTTP 202).
 7. A user signs in through `POST /api/auth/login`. API asks IAM to validate the credentials and issue a JWT. For each protected request, API asks IAM to validate the token and the current account state, then calls CORE for the authorised device, zone and measurement data.
 
-### Production cloud target (not yet implemented)
+### Production deployment (live since 30 November 2026)
 
-The architecture document defines the following production cloud target. Local WildFly HTTPS for development is implemented, but the production Nginx and certificate configuration is not present in this repository. The production broker configuration (TLS 8883, accounts, ACL) is in [`mosquitto/`](mosquitto/README.md).
+| Application | Public URL |
+|---|---|
+| Client PWA | https://client.smartmuseum-iot.me |
+| Admin PWA | https://admin.smartmuseum-iot.me |
+| Public API | https://api.smartmuseum-iot.me/api (health: `/api/health`) |
+
+One AWS EC2 instance (eu-north-1, Ubuntu 24.04, Elastic IP 13.50.54.130) runs Nginx, WildFly 42 with the five WARs, and MongoDB 7 on a dedicated encrypted data volume. DNS is at Namecheap; the certificate comes from Let's Encrypt and renews automatically. Only ports 22 (SSH, restricted to administrator addresses), 80 (redirect) and 443 are public. Details, commands and evidence: [`deployment/production/README.md`](deployment/production/README.md) and [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md).
 
 ```mermaid
 flowchart LR
     BROWSER["Browser<br/>(PWAs)"]
-    GATEWAY["Raspberry Pi<br/>gateway-agent"]
-
-    subgraph VM["Cloud IaaS Linux VM"]
-        NGINX["Nginx reverse proxy<br/>Client, Admin, public API"]
-        WILDFLY["WildFly<br/>API, CORE, IAM WARs"]
+    GATEWAY["gateway-agent<br/>(simulated today)"]
+    subgraph EDGE["Gateway side (outside AWS today)"]
         BROKER["Mosquitto broker"]
         NODERED["Node-RED"]
-        DB[("MongoDB")]
+    end
+    subgraph VM["AWS EC2 instance"]
+        NGINX["Nginx<br/>HTTPS, Let's Encrypt"]
+        WILDFLY["WildFly 42<br/>API, CORE, IAM, Client, Admin WARs"]
+        DB[("MongoDB 7<br/>encrypted data volume")]
     end
 
     BROWSER <-->|"HTTPS 443"| NGINX
-    NGINX <-->|"HTTP, internal network, API only"| WILDFLY
-    GATEWAY -->|"MQTT over TLS 8883,<br/>client authentication"| BROKER
-    BROKER -->|"MQTT, internal network"| NODERED
-    NODERED -->|"HTTP POST /api/ingest/measurements,<br/>internal network"| WILDFLY
-    WILDFLY <-->|"internal network only"| DB
+    NGINX <-->|"HTTP on loopback"| WILDFLY
+    GATEWAY -->|"MQTT"| BROKER
+    BROKER --> NODERED
+    NODERED -->|"HTTPS POST /api/ingest/measurements<br/>+ X-Service-Token"| NGINX
+    WILDFLY <-->|"loopback only"| DB
 ```
 
-Only ports 443 (HTTPS) and 8883 (MQTT over TLS) are exposed; MongoDB and the broker administration stay on the internal network.
+Today the broker and Node-RED run next to the gateway (the repository's `docker-compose.yml`) and send to the public HTTPS API, so no MQTT port is open on the server. The production broker configuration (TLS 8883, accounts, ACL) is ready in [`mosquitto/`](mosquitto/README.md) if the broker moves to the server. The live readings so far come from the **simulated** gateway and are labelled `simulated`; a real BME280 has not yet sent data to production.
 
 ---
 
@@ -141,7 +148,9 @@ Only ports 443 (HTTPS) and 8883 (MQTT over TLS) are exposed; MongoDB and the bro
 | Frontend | React 19, Vite 7, Vitest, Node.js test runner | Client and admin PWAs |
 | Local HTTPS | mkcert, OpenSSL (PKCS#12 keystore) | Locally trusted development certificate |
 | API contract | OpenAPI 3 (`contracts/openapi.yaml`), Postman | Document and test the API |
-| CI | GitHub Actions (`middleware-ci`) | Build and test the middleware on every push or pull request that changes it |
+| Production hosting | AWS EC2, Nginx, Let's Encrypt (Certbot), Namecheap DNS | Public HTTPS deployment |
+| CI | GitHub Actions (`ci.yml`, plus `middleware-ci.yml` and `frontend-ci.yml`) | Tests of every component and the release package of the five WARs |
+| CD | GitHub Actions (`deploy.yml`, manual) and `deployment/deploy-linux.sh` | Verified deployment with health checks and rollback |
 
 ---
 
@@ -270,6 +279,7 @@ SMART-MUSEUM/
 |-- pwa-client/                 CLIENT React/Vite app and its static WAR (deployment/)
 |-- pwa-admin/                  ADMIN React/Vite app and its static WAR (deployment/)
 |-- deployment/                 WildFly build, HTTPS, deployment, rollback and acceptance scripts
+|   `-- production/             production server: setup, Nginx/HTTPS, deployment, backup, acceptance
 |-- contracts/openapi.yaml      public API contract
 |-- postman/                    Postman collection
 |-- DOCS/                       architecture, handoffs, diagrams and reports
@@ -435,15 +445,17 @@ The development server uses mock mode by default. Set `VITE_DATA_MODE=api` only 
 
 | Component | Command | Tests in the repository |
 |---|---|---|
-| Middleware | `mvn -f middleware/pom.xml clean verify` | 67 JUnit 5 tests (CORE 48, IAM 9, API 10) |
-| Client PWA | `cd pwa-client && npm test` | 46 Node.js tests + 12 Vitest component tests |
-| Admin PWA | `cd pwa-admin && npm test` | 16 Node.js tests + 43 Vitest component tests |
+| Middleware | `mvn -f middleware/pom.xml clean verify` | 93 JUnit 5 tests (CORE 55, IAM 16, API 22) |
+| Client PWA | `cd pwa-client && npm test` | 46 Node.js tests + 14 Vitest component tests |
+| Admin PWA | `cd pwa-admin && npm test` | 17 Node.js tests + 45 Vitest component tests |
 | Gateway agent | `cd gateway-agent && python3 -m pytest -q` | 39 pytest tests; no Raspberry Pi or broker needed |
 | Node-RED flow | `node --test node-red/test/flows.test.mjs` | 31 Node.js tests: flow structure, no secrets, validation, routing, retries, Thing Description relay |
 | Full build | `.\deployment\build-all.ps1` | Runs the PWA and middleware tests, then packages the five WARs |
 | Runtime integration | `.\deployment\test-m2-runtime.ps1 -ConfirmSandboxWrites` | Authentication, roles and zones, CORS, service tokens, Things, measurements, health and deployments |
+| Deployment scripts | `bash deployment/tests/test-*.sh` | Release verification, backup and daily backup, data volume, provisioning, bootstrap, readiness, deployment and rollback (stubbed tools, no AWS) |
+| Production server | `sudo bash deployment/production/runtime-acceptance.sh` | 42 read-only checks of the live server: listeners, internal TLS, health, MongoDB authentication and storage, secret permissions, deployed release |
 
-The middleware tests also run in GitHub Actions on every push or pull request that changes `middleware/`.
+GitHub Actions `ci.yml` runs all of these suites (except the two runtime ones) on every push and pull request, with ShellCheck, a secret scan and the build of the five WARs.
 
 The runtime acceptance script creates users, Things and measurements in `museum_m2_sandbox` and leaves the test records there. It refuses to run if DEV is not configured for `localhost:27018/museum_m2_sandbox`. Inspect the sandbox with:
 
@@ -464,7 +476,8 @@ A healthy middleware does not prove that the physical IoT chain works: the gatew
 - **Device trust:** only devices approved by an ADMIN (`active`) can send measurements, and only for the properties and units declared in their Thing Description.
 - **Secrets** (`INGEST_SERVICE_TOKEN`, `INTER_SERVICE_TOKEN`, `JWT_SIGNING_KEY_BASE64`, bootstrap administrator password, keystore password) are environment variables, kept out of Git and never logged.
 - **CORS** is limited to the configured PWA origins.
-- **Local HTTPS:** WildFly uses the standard ports (HTTPS 443, HTTP 80 redirecting to HTTPS) with a mkcert certificate trusted for the current Windows user. Production still requires managed HTTPS, MQTT over TLS (8883), private MongoDB access and production secrets.
+- **Local HTTPS:** WildFly uses the standard ports (HTTPS 443, HTTP 80 redirecting to HTTPS) with a mkcert certificate trusted for the current Windows user.
+- **Production:** Let's Encrypt certificate (TLS 1.2 and 1.3 only), HSTS and a Content Security Policy; CORE, IAM, WildFly management and MongoDB listen on loopback only; SSH by key only, no root login, restricted to administrator addresses; secrets in root-only files on the server, never in Git.
 
 ---
 
@@ -484,14 +497,17 @@ A healthy middleware does not prove that the physical IoT chain works: the gatew
 - Client PWA connected to the middleware (sign-in, zones, devices, latest and historical measurements), with mock mode, offline states and PWA installation.
 - Admin PWA connected to the middleware (ADMIN sign-in, device inventory, approval and rejection, zones, device locations, CLIENT account creation).
 - Local WildFly deployment over HTTPS on the standard ports, with build, deployment, rollback and acceptance scripts.
-- Middleware CI on GitHub Actions.
+- Production on AWS: HTTPS on the three public names, five WARs deployed, MongoDB on an encrypted volume, daily backups kept 14 days, restore, deployment, rollback and reboot tested on the live server (evidence: [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md)).
+- Simulated gateway → Mosquitto → Node-RED → production API: discovery, ADMIN approval and live readings in the Client PWA.
+- GitHub Actions CI for every component.
 
 ### Not yet connected
 
+- A real BME280 has not yet sent data to production (live readings are simulated).
+- The GitHub `deploy.yml` workflow needs the `production` environment, its secrets and SSH access from GitHub to the server before it can run; deployments are done with `deployment/deploy-linux.sh` on the server meanwhile.
 - The device status published on MQTT is not yet consumed by the middleware.
 - The Admin PWA user list and threshold management have no middleware endpoint yet.
 - Alerts are not implemented (placeholder panel in the client PWA).
-- Production cloud deployment (VM, Nginx, production certificates) remains planned; the MQTT over TLS broker configuration is ready in `mosquitto/` and must be started on the VM.
 
 ---
 

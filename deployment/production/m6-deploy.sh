@@ -31,7 +31,7 @@ install -d -m 700 "$report_dir"
 report="$report_dir/m6-deploy-$(date -u +%Y%m%dT%H%M%SZ).json"
 
 set +e
-bash "$HERE/../../verify-release.sh" --require-ci \
+bash "$HERE/../verify-release.sh" --require-ci \
   --ci-run-id "$ci_run_id" --repository "$repository" \
   --ref refs/heads/main --expected-commit "$expected_commit" "$release_dir"
 verify_status=$?
@@ -46,7 +46,7 @@ PY
 fi
 
 set +e
-bash "$HERE/../../deploy-linux.sh" --expected-commit "$expected_commit" "$release_dir"
+bash "$HERE/../deploy-linux.sh" --expected-commit "$expected_commit" "$release_dir"
 deploy_status=$?
 set -e
 status=PASS
