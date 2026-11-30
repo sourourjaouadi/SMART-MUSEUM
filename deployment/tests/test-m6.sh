@@ -34,6 +34,11 @@ grep -q -- '--release-dir' "$SERVER" && grep -q -- '--expected-commit' "$SERVER"
   grep -q 'verify-release.sh' "$SERVER" && grep -q 'deploy-linux.sh' "$SERVER" &&
   grep -q 'm6-deploy-' "$SERVER" && pass_test "server entrypoint: strict verify, deploy and report" ||
   fail_test "server entrypoint contract"
+# Every script m6-deploy.sh calls through $HERE (deployment/production) must exist.
+missing=$(grep -oE '"\$HERE/[^"]+\.sh"' "$SERVER" | tr -d '"' | sed "s#\$HERE#$HERE/production#" |
+  while read -r p; do [ -f "$p" ] || echo "$p"; done)
+[ -z "$missing" ] && pass_test "server entrypoint: every called script exists" ||
+  fail_test "server entrypoint calls missing scripts" "$missing"
 grep -q 'chmod 600 "$report"' "$SERVER" &&
   pass_test "server entrypoint: secret-free report is mode 600" || fail_test "server report permissions"
 

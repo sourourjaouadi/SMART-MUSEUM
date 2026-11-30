@@ -6,14 +6,14 @@ MongoDB (27017) listen on loopback. Mosquitto and Node-RED: see [`mosquitto/READ
 
 ## Status
 
-Rehearsed on 2026-11-23 in Linux containers with the production profile and an
-authenticated MongoDB: configuration, deployment, refused and failed releases, rollback,
-Nginx isolation and headers, database backup and restore, and 46 browser checks of the
-Admin to Client workflow.
+**Live since 2026-11-30** on AWS (instance `i-08082256c8d1f3948`, eu-north-1, Elastic IP
+13.50.54.130): https://client.smartmuseum-iot.me, https://admin.smartmuseum-iot.me and
+https://api.smartmuseum-iot.me/api. Verified on the real server: HTTPS issuance and renewal,
+runtime acceptance 42/42, deployment, rollback and redeployment, a reboot, daily backups and a
+restore test. Evidence: [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](../../DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md).
 
-**Not run yet**, because they need a real server: `setup-server.sh` as a whole (packages,
-firewall, systemd start), `enable-https.sh` (Let's Encrypt) and the MQTT broker. The WARs of
-the rehearsal were built from branch `feature/p3-demo-workflow`.
+**Not run yet:** the MQTT broker on the server (the broker and Node-RED currently run next to the
+gateway and post to the public API), and the GitHub `deploy.yml` workflow (see M6 below).
 
 ## 0. Provision the VM on AWS (M4)
 
@@ -82,6 +82,20 @@ The normal CI build does not deploy. The protected manual `Smart Museum Producti
 workflow accepts a successful `ci.yml` push run on `main`, downloads and re-verifies
 `smart-museum-ci-<run id>`, and deploys it only after both explicit confirmation and GitHub
 production environment approval.
+
+**Not configured yet (30 Nov 2026).** Before the first run, a repository admin must:
+
+1. **Server checkout.** Clone the repository on the server at the workflow's default
+   `/srv/smart-museum/SMART-MUSEUM` (`sudo git clone https://github.com/sourourjaouadi/SMART-MUSEUM.git /srv/smart-museum/SMART-MUSEUM`),
+   and `git pull` it before each deployment so `m6-deploy.sh` matches the release.
+2. **Deploy key.** Generate a key pair used only by GitHub (`ssh-keygen -t ed25519 -f smart-museum-deploy -C github-deploy`),
+   add the public half to `/home/ubuntu/.ssh/authorized_keys`, and store the private half as the
+   secret below. Do not reuse a person's key.
+3. **SSH from GitHub.** GitHub-hosted runners connect from changing addresses, while the security
+   group allows SSH only from administrator `/32` addresses: either a self-hosted runner, or a
+   reviewed decision to open port 22 to GitHub's published ranges (key-only, no root, no passwords).
+4. **The `production` environment** (Settings → Environments → New environment) with required
+   reviewers and deployment branch `main` only, holding the secrets and variable below.
 
 Configure GitHub environment `production` with required reviewers and restricted deployment
 branch `main`. Configure these deployment secrets/variables:

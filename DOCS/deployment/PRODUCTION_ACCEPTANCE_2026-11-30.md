@@ -91,6 +91,20 @@ arriere"): `--rollback` did not update `releases/current` and `current.sha256`, 
 check `release-recorded` would fail after a rollback. The server runs `7f05d5c`, before this fix;
 the next deployment brings it.
 
+### Reboot test
+
+`systemctl reboot` at 20:58 UTC. API answering 31 s after boot; WildFly, Nginx, Docker,
+`certbot.timer` and `smart-museum-backup.timer` active; data volume mounted on `/srv/smart-museum`;
+MongoDB healthy; 5 WARs deployed; runtime acceptance **42 passed, 0 failed**; public HTTPS 200.
+The gateway kept publishing: 156 readings (468 values) sent after the approval, **468 stored,
+0 duplicates** (readings sent while the server was down were retried by Node-RED).
+
+### Accounts
+
+A second production ADMIN was created for the incoming operator through IAM's bootstrap mechanism
+(one WildFly restart with a temporary root-only environment file, removed afterwards). Passwords are
+kept outside Git and outside this report.
+
 ## 6. Backup and restore (M9)
 
 | Item | Result |
@@ -118,16 +132,18 @@ M5 readiness 10, M6 11, rollback 7), secret scan and workflow checks OK.
 | Milestone | Status on 30 Nov | Evidence / remaining |
 |---|---|---|
 | M4 Provisioning | Verified | section 1; remove the temporary SSH rule |
-| M5 Bootstrap and hardening | Verified on the server | section 2, acceptance 42/42; reboot test still to run |
+| M5 Bootstrap and hardening | Verified on the server | section 2, acceptance 42/42, reboot test passed |
 | M6 CI/CD and release | Release, deployment and rollback verified on the server | section 5; the GitHub `deploy.yml` path needs the `production` environment and secrets |
 | M7 DNS and HTTPS | Verified | section 3 |
 | M8 Application and IoT | Verified with the simulated gateway | section 4; real BME280 pending (P1) |
-| M9 Acceptance and demo | Mostly verified | backup/restore done; reboot test, real-device test, demo rehearsal remain |
+| M9 Acceptance and demo | Mostly verified | backup/restore and reboot done; real-device test and demo rehearsal remain |
 
 ## 9. Remaining
 
-- Reboot of the instance, then check that WildFly, Nginx, MongoDB, the data mount, the timers and the
-  acceptance script all come back (every unit is enabled; MongoDB restarts unless stopped).
+- `deploy.yml` (GitHub CD): `m6-deploy.sh` called its two helper scripts at a wrong path (fixed on
+  branch `docs/production-readme`, with a test); the server checkout, deploy key, SSH reachability
+  from GitHub and the `production` environment are still to configure
+  (`deployment/production/README.md`, M6).
 - Real BME280 on the Raspberry Pi sending to production (P1), and a production MQTT broker if the
   gateway must connect over the internet (8883 is closed by design today).
 - GitHub `production` environment (reviewers, SSH key, pinned host key) for the protected `deploy.yml`.
