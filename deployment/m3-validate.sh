@@ -15,7 +15,7 @@
 # deployment/production/runtime-acceptance.sh, on the server (M5).
 set -uo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 1
 BUILD=1
 [ "${1:-}" != --no-build ] || BUILD=0
 OUT="$REPO_ROOT/build/m3-evidence/$(date -u +%Y%m%dT%H%M%SZ)"
