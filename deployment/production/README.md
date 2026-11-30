@@ -197,6 +197,9 @@ added by branch `feature/p3-demo-workflow`.
 ## Operations
 
 - Backup: `sudo deployment/production/backup-db.sh /root/museum-$(date +%F).gz`. Keep it private.
+- Daily backup: `sudo bash deployment/production/install-backup-timer.sh` once. Every day at 02:30 UTC
+  it writes `/srv/smart-museum/backups/smart_museum_prod-<time>.archive.gz` (root only) and removes
+  copies older than 14 days. Check with `systemctl list-timers smart-museum-backup.timer`.
 - Restore: `sudo deployment/production/backup-db.sh --restore <file>` (asks for confirmation).
 - Host name change: edit `server.env` and `CORS_ALLOWED_ORIGINS` in `prod.env`, run
   `setup-server.sh`, rebuild the PWAs with the new API URL, deploy, then request a new certificate.
