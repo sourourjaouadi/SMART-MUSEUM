@@ -4,7 +4,6 @@
 set -u
 . "$(dirname "$0")/lib.sh"
 CONF=${SMART_MUSEUM_CONF:-/etc/smart-museum}
-BASE=${SMART_MUSEUM_BASE:-/opt/smart-museum}
 fail=0
 warn=0
 blocked=0

@@ -4,6 +4,7 @@ CONF=${SMART_MUSEUM_CONF:-/etc/smart-museum}
 BASE=${SMART_MUSEUM_BASE:-/opt/smart-museum}
 WILDFLY_HOME=${WILDFLY_HOME:-$BASE/wildfly}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export HERE
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 

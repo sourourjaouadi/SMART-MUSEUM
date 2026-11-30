@@ -138,8 +138,8 @@ preflight() {
   say "OK   Ubuntu 24.04 AMI $ami"
   vpc=$(AWS ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId')
   none "$vpc" && die "No default VPC in $AWS_REGION."
-  az_filter=(Name=vpc-id,Values="$vpc" Name=default-for-az,Values=true)
-  [ -z "${AVAILABILITY_ZONE:-}" ] || az_filter+=(Name=availability-zone,Values="$AVAILABILITY_ZONE")
+  az_filter=("Name=vpc-id,Values=$vpc" "Name=default-for-az,Values=true")
+  [ -z "${AVAILABILITY_ZONE:-}" ] || az_filter+=("Name=availability-zone,Values=$AVAILABILITY_ZONE")
   read -r subnet az <<< "$(AWS ec2 describe-subnets --filters "${az_filter[@]}" --query 'Subnets[0].[SubnetId,AvailabilityZone]')"
   none "$subnet" && die "No default subnet${AVAILABILITY_ZONE:+ in $AVAILABILITY_ZONE}."
   offered=$(AWS ec2 describe-instance-type-offerings --location-type availability-zone \
