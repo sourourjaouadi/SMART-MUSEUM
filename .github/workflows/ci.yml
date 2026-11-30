@@ -87,7 +87,9 @@ jobs:
       - name: M5 bootstrap and readiness contract tests
         run: bash deployment/tests/test-m5.sh
       - name: M6 deployment and rollback contract tests
-        run: bash deployment/tests/test-m6.sh
+        run: |
+          bash deployment/tests/test-m6.sh
+          bash deployment/tests/test-deploy-wars-rollback.sh
       - name: No secret in tracked files
         run: python3 -I deployment/tests/check_secrets.py
       - name: Production MongoDB Compose file
