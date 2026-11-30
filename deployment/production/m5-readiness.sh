@@ -7,10 +7,12 @@ CONF=${SMART_MUSEUM_CONF:-/etc/smart-museum}
 fail=0
 warn=0
 blocked=0
+pass=0
 
 record() {
   printf '%-8s %s\n' "$1" "$2"
   case "$1" in
+    PASS) pass=$((pass + 1));;
     FAIL) fail=$((fail + 1));;
     WARN) warn=$((warn + 1));;
     BLOCKED) blocked=$((blocked + 1));;
@@ -102,8 +104,9 @@ swapon --show=NAME --noheadings 2>/dev/null | grep -q . &&
   record WARN "Swap inactive; remediation: rerun m5-bootstrap.sh apply or set SWAP_SIZE."
 
 mem_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+mem_gib=$(awk '/MemTotal/{printf "%.1f", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
 disk_pct=$(df -P /srv/smart-museum 2>/dev/null | awk 'NR==2 {gsub(/%/, "", $5); print $5}' || echo 0)
-[ "${mem_kb:-0}" -ge 3500000 ] && record PASS "Memory capacity: $(awk '/MemTotal/{printf \"%.1f GiB\", $2/1048576}' /proc/meminfo)" ||
+[ "${mem_kb:-0}" -ge 3500000 ] && record PASS "Memory capacity: ${mem_gib} GiB" ||
   record WARN "Memory below 4 GiB target; remediation: use c7i-flex.large or larger."
 case "${disk_pct:-0}" in ''|*[!0-9]*) record WARN "Disk usage could not be measured.";; *)
   [ "$disk_pct" -lt 90 ] && record PASS "Persistent disk usage below 90%" || record FAIL "Persistent disk usage is ${disk_pct}%; remediation: free disk or increase storage."; ;;
@@ -111,12 +114,35 @@ esac
 
 if command -v ss > /dev/null 2>&1; then
   listeners=$(ss -ltnH 2>/dev/null || true)
-  bad=$(printf '%s\n' "$listeners" | grep -vE '^(127\.|\\[::1\\])' | sed -E 's/.*[:.]([0-9]+)$/\1/' | sort -un |
-        grep -vE '^((22|80|443|8883))$' || true)
+  bad=$(printf '%s\n' "$listeners" | awk '
+    $1 == "LISTEN" {
+      local = $4
+      if (local ~ /^\[/) {
+        sub(/^\[/, "", local)
+        split(local, a, /\]:/)
+        addr = a[1]
+        port = a[2]
+      } else {
+        n = split(local, a, ":")
+        port = a[n]
+        addr = local
+        sub(/:[0-9]+$/, "", addr)
+      }
+      if (addr ~ /^127\./) next
+      if (addr == "::1") next
+      if (addr ~ /^::1%/) next
+      if (addr == "0.0.0.0" || addr == "::") {
+        if (port == 22 || port == 80 || port == 443 || port == 8883) next
+        print port
+        next
+      }
+      print port
+    }
+  ' | sort -un)
   [ -z "$bad" ] && record PASS "No unexpected public listeners" || record FAIL "Unexpected public listeners: $bad; remediation: bind loopback services and restrict firewall."
 else
   record BLOCKED "Cannot verify public listeners: ss unavailable."
 fi
 
-printf 'SUMMARY PASS=0 FAIL=%d WARN=%d BLOCKED=%d\n' "$fail" "$warn" "$blocked"
+printf 'SUMMARY PASS=%d FAIL=%d WARN=%d BLOCKED=%d\n' "$pass" "$fail" "$warn" "$blocked"
 [ "$fail" -eq 0 ] && [ "$blocked" -eq 0 ]

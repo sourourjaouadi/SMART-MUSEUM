@@ -127,7 +127,7 @@ preflight() {
   command -v aws > /dev/null || die "AWS CLI v2 is required (https://docs.aws.amazon.com/cli/)."
   account=$(AWS sts get-caller-identity --query Account) || die "AWS credentials are not configured."
   say "Account $account, region $AWS_REGION"
-  eligible=$(AWS ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true --query 'InstanceTypes[].InstanceType' | tr '\t' ' ')
+  eligible=$(AWS ec2 describe-instance-types --filters Name=free-tier-eligible,Values=true --query 'InstanceTypes[].InstanceType' | tr '\t\n' '  ')
   if [[ " $eligible " == *" $INSTANCE_TYPE "* ]]; then say "OK   $INSTANCE_TYPE is free-tier/credit eligible for this account"
   elif [ "${ALLOW_PAID_INSTANCE_TYPE:-0}" = 1 ]; then say "WARN $INSTANCE_TYPE is NOT eligible: it is billed outside the credits"
   else die "$INSTANCE_TYPE is not eligible for this account (eligible: $eligible)."; fi
