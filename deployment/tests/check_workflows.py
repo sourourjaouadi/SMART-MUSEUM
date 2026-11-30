@@ -127,6 +127,14 @@ else:
             error("deploy.yml", "the deployment job must require explicit DEPLOY confirmation")
         if "SSH_DEPLOY_KEY" not in deploy_job_text or "WILDFLY_SSH_HOST" not in deploy_job_text:
             error("deploy.yml", "deployment must configure only the SSH key and host secrets")
+        # A temporary SSH rule for the runner must always be removed, even after a failure.
+        prod_steps = prod.get("steps", [])
+        if any("authorize-security-group-ingress" in str(s.get("run", "")) for s in prod_steps):
+            closes = [s for s in prod_steps if "revoke-security-group-ingress" in str(s.get("run", ""))]
+            if not closes or "always()" not in str(closes[-1].get("if", "")) or prod_steps[-1] is not closes[-1]:
+                error("deploy.yml", "the temporary SSH rule must be revoked in a final 'if: always()' step")
+            if "AWS_ACCESS_KEY_ID" in deploy_text or "aws-secret-access-key" in deploy_text:
+                error("deploy.yml", "use GitHub OIDC (role-to-assume), not a stored AWS key")
 
 for message in errors:
     print(f"check-workflows: ERROR: {message}", file=sys.stderr)

@@ -83,27 +83,42 @@ workflow accepts a successful `ci.yml` push run on `main`, downloads and re-veri
 `smart-museum-ci-<run id>`, and deploys it only after both explicit confirmation and GitHub
 production environment approval.
 
-**Not configured yet (30 Nov 2026).** Before the first run, a repository admin must:
+**SSH from GitHub.** Port 22 stays restricted to administrator addresses. GitHub-hosted runners
+change address, so the deploy job signs in to AWS with **GitHub OIDC** (no AWS key stored in
+GitHub), opens port 22 for its own `/32` only, deploys, and a final `if: always()` step removes
+the rule even after a failure. The AWS role `smart-museum-github-deploy-sg` may only add or remove
+rules on `sg-017856c5ebc471943`, and only for this repository's `production` environment.
 
-1. **Server checkout.** Clone the repository on the server at the workflow's default
-   `/srv/smart-museum/SMART-MUSEUM` (`sudo git clone https://github.com/sourourjaouadi/SMART-MUSEUM.git /srv/smart-museum/SMART-MUSEUM`),
-   and `git pull` it before each deployment so `m6-deploy.sh` matches the release.
-2. **Deploy key.** Generate a key pair used only by GitHub (`ssh-keygen -t ed25519 -f smart-museum-deploy -C github-deploy`),
-   add the public half to `/home/ubuntu/.ssh/authorized_keys`, and store the private half as the
-   secret below. Do not reuse a person's key.
-3. **SSH from GitHub.** GitHub-hosted runners connect from changing addresses, while the security
-   group allows SSH only from administrator `/32` addresses: either a self-hosted runner, or a
-   reviewed decision to open port 22 to GitHub's published ranges (key-only, no root, no passwords).
-4. **The `production` environment** (Settings → Environments → New environment) with required
-   reviewers and deployment branch `main` only, holding the secrets and variable below.
+One-time setup:
 
-Configure GitHub environment `production` with required reviewers and restricted deployment
-branch `main`. Configure these deployment secrets/variables:
+1. **Server checkout** (done 30 Nov): `/srv/smart-museum/SMART-MUSEUM`, a clone of this repository.
+   The workflow checks out the deployed commit there before running `m6-deploy.sh`.
+2. **Deploy key** (done 30 Nov): a key used only by GitHub (`github-actions-deploy`) is in
+   `/home/ubuntu/.ssh/authorized_keys`. Its private half goes only into the secret below.
+3. **AWS role for GitHub** (once, by an AWS administrator):
 
-- secret `SSH_DEPLOY_KEY`: the operator deployment private key
-- secret `WILDFLY_SSH_HOST`: the server host
-- secret `WILDFLY_SSH_KNOWN_HOSTS`: the pinned `OpenSSH` host-key line
-- variable `WILDFLY_SSH_USER`: usually `ubuntu`
+   ```bash
+   aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
+   aws iam create-role --role-name smart-museum-github-deploy-sg --assume-role-policy-document file://trust.json
+   aws iam put-role-policy --role-name smart-museum-github-deploy-sg --policy-name temporary-ssh-rule-only --policy-document file://policy.json
+   ```
+
+   `trust.json` allows `sts:AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com`
+   with `aud = sts.amazonaws.com` and `sub = repo:sourourjaouadi/SMART-MUSEUM:environment:production`;
+   `policy.json` allows `ec2:AuthorizeSecurityGroupIngress` and `ec2:RevokeSecurityGroupIngress` on
+   `arn:aws:ec2:eu-north-1:414795477811:security-group/sg-017856c5ebc471943`, and
+   `ec2:DescribeSecurityGroups`.
+4. **GitHub environment `production`** (Settings → Environments → New environment): required
+   reviewers, deployment branch `main` only, and:
+
+| Name | Kind | Value |
+|---|---|---|
+| `SSH_DEPLOY_KEY` | secret | private half of the deploy key |
+| `WILDFLY_SSH_HOST` | secret | `13.50.54.130` |
+| `WILDFLY_SSH_KNOWN_HOSTS` | secret | the pinned host key line, fingerprint `SHA256:z4BxoQUvIt7d0451Iz7Wbk+lyWr5eJnejmCZYK50mNM` |
+| `WILDFLY_SSH_USER` | variable | `ubuntu` |
+| `AWS_DEPLOY_ROLE_ARN` | variable | `arn:aws:iam::414795477811:role/smart-museum-github-deploy-sg` |
+| `SECURITY_GROUP_ID` | variable | `sg-017856c5ebc471943` |
 
 Dispatch the workflow with the CI run ID, the exact confirmation `DEPLOY`, and the server
 repository directory (default `/srv/smart-museum/SMART-MUSEUM`). The server command is:
