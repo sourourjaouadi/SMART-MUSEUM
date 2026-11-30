@@ -10,7 +10,11 @@
 #   ARTIFACT_DIR    output directory (default <repository>/build/release)
 #   SKIP_TESTS=1    skip the Maven and PWA tests (local trials only, never for a release)
 #
-# Requirements: Java 21 (JDK), Maven 3.9+, Node.js 20.19+ or 22.12+ with npm, sha256sum, and unzip or jar.
+# Requirements: Java 21 (JDK), Maven 3.9+, Node.js 20.19+ or 22.12+ with npm, git, Python 3.8+,
+# sha256sum, and unzip or jar. Must run from a Git checkout: the manifest records the commit and
+# whether the build inputs (middleware/, pwa-client/, pwa-admin/, deployment/) had uncommitted or
+# untracked changes (source_dirty). Dirty builds are produced for local trials but refused by
+# verify-release.sh, so they can never be deployed.
 #
 # Output in ARTIFACT_DIR: smart-museum.war, smart-museum-core.war, smart-museum-iam.war,
 # smart-museum-client.war, smart-museum-admin.war, SHA256SUMS (the format checked by
@@ -54,6 +58,14 @@ if ! { version_at_least "$node_version" 22.12.0 || { [ "${node_version%%.*}" = 2
   die "Node.js 20.19+ or 22.12+ is required by Vite 7 (found $node_version)."
 fi
 command -v sha256sum > /dev/null || die "sha256sum is required."
+command -v git > /dev/null || die "git is required: the release records the source commit."
+PYTHON=
+for candidate in python3 python; do
+  if command -v "$candidate" > /dev/null && "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 8))' 2> /dev/null; then
+    PYTHON=$candidate; break
+  fi
+done
+[ -n "$PYTHON" ] || die "Python 3.8+ is required (writes and checks release-manifest.json)."
 if command -v unzip > /dev/null; then zip_list() { unzip -Z1 "$1"; }; zip_test() { unzip -tq "$1" > /dev/null; }
 elif command -v jar > /dev/null; then zip_list() { jar tf "$1"; }; zip_test() { jar tf "$1" > /dev/null; }
 else die "unzip or jar is required to verify the WARs."; fi
@@ -68,12 +80,22 @@ log "PWA API URL: $PUBLIC_API_URL (VITE_DATA_MODE=api)"
 
 # ---- 2. Middleware: contracts JAR, CORE, IAM and API WARs ---------------------------------------
 cd "$REPO_ROOT"
+commit=$(git -C "$REPO_ROOT" rev-parse --verify HEAD 2> /dev/null) \
+  || die "$REPO_ROOT is not a Git checkout with a commit: the release could not record its source."
+# Recorded before the build: npm ci and Maven only write ignored paths (node_modules, dist, target).
+source_dirty=false
+if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all -- middleware pwa-client pwa-admin deployment)" ]; then
+  source_dirty=true
+  log "WARNING: build inputs have uncommitted or untracked changes; this release will not be deployable."
+fi
+# Transient repository errors (Maven Central) are retried instead of failing the build.
+MAVEN_ARGS=(-B -ntp -Daether.connector.http.retryHandler.count=5)
 if [ "$SKIP_TESTS" = 0 ]; then
   log "Middleware: mvn clean verify (tests included)"
-  mvn -B -ntp -f middleware/pom.xml clean verify
+  mvn "${MAVEN_ARGS[@]}" -f middleware/pom.xml clean verify
 else
   log "Middleware: mvn clean package (tests skipped)"
-  mvn -B -ntp -f middleware/pom.xml clean package -DskipTests
+  mvn "${MAVEN_ARGS[@]}" -f middleware/pom.xml clean package -DskipTests
 fi
 
 # ---- 3. PWAs: clean install from the lockfile, tests, API-mode build, static WAR -----------------
@@ -97,7 +119,7 @@ for app in client admin; do
     if grep -lF "$text" "$dir"/dist/assets/*.js > /dev/null; then die "pwa-$app: '$text' must not be in the production bundle."; fi
   done
   log "PWA $app: WAR"
-  mvn -B -ntp -f "pwa-$app/deployment/pom.xml" clean package
+  mvn "${MAVEN_ARGS[@]}" -f "pwa-$app/deployment/pom.xml" clean package
 done
 
 # ---- 4. Collect and verify the five WARs ----------------------------------------------------------
@@ -131,30 +153,26 @@ done
   || die "SHA256SUMS could not be written or verified."
 
 # ---- 5. Release manifest ----------------------------------------------------------------------------
-commit=$(git -C "$REPO_ROOT" rev-parse HEAD 2> /dev/null || echo unknown)
-dirty=false
-if [ "$commit" != unknown ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no 2> /dev/null)" ]; then dirty=true; fi
-{
-  printf '{\n'
-  printf '  "release": "smart-museum",\n'
-  printf '  "git_commit": "%s",\n' "$commit"
-  printf '  "git_tracked_changes": %s,\n' "$dirty"
-  printf '  "built_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printf '  "java": "%s",\n  "node": "%s",\n' "$java_version" "$node_version"
-  printf '  "public_api_url": "%s",\n  "pwa_data_mode": "api",\n' "$PUBLIC_API_URL"
-  printf '  "tests_skipped": %s,\n' "$([ "$SKIP_TESTS" = 1 ] && echo true || echo false)"
-  printf '  "artifacts": [\n'
-  last=$((${#WARS[@]} - 1))
-  for i in "${!WARS[@]}"; do
-    war=${WARS[$i]}
-    printf '    {"file": "%s", "size_bytes": %s, "sha256": "%s"}%s\n' "$war" \
-      "$(wc -c < "$ARTIFACT_DIR/$war" | tr -d ' ')" "$(sha256sum "$ARTIFACT_DIR/$war" | cut -d' ' -f1)" \
-      "$([ "$i" -lt "$last" ] && echo , || true)"
-  done
-  printf '  ]\n}\n'
-} > "$ARTIFACT_DIR/release-manifest.json"
+# Provenance (manifest_version 2, see deployment/release_manifest.py): commit, source_dirty, and
+# build_origin=ci with the GitHub run details when built in GitHub Actions, local otherwise.
+"$PYTHON" -I "$REPO_ROOT/deployment/release_manifest.py" write "$ARTIFACT_DIR" \
+  --commit "$commit" --source-dirty "$source_dirty" \
+  --tests-skipped "$([ "$SKIP_TESTS" = 1 ] && echo true || echo false)" \
+  --public-api-url "$PUBLIC_API_URL" --java "$java_version" --node "$node_version" \
+  || die "release-manifest.json could not be written."
 
-log "Release ready in $ARTIFACT_DIR:"
+# Self-check with the deployment rules relaxed only for what this build declared.
+verify_flags=()
+[ "$source_dirty" = false ] || verify_flags+=(--allow-dirty)
+[ "$SKIP_TESTS" = 0 ] || verify_flags+=(--allow-skipped-tests)
+"$PYTHON" -I "$REPO_ROOT/deployment/release_manifest.py" verify "$ARTIFACT_DIR" \
+  --expected-commit "$commit" "${verify_flags[@]+"${verify_flags[@]}"}" \
+  || die "The release in $ARTIFACT_DIR failed verification (unexpected files in that directory?)."
+
+log "Release ready in $ARTIFACT_DIR (commit $commit):"
 (cd "$ARTIFACT_DIR" && cat SHA256SUMS)
-[ "$dirty" = false ] || log "WARNING: built from a working tree with uncommitted changes to tracked files."
-log "Deploy on the server with: sudo deployment/production/deploy-wars.sh <directory with these files>"
+if [ "$source_dirty" = true ] || [ "$SKIP_TESTS" = 1 ]; then
+  log "WARNING: NOT DEPLOYABLE (dirty sources or skipped tests); verify-release.sh will refuse it."
+else
+  log "Deploy on the server with: sudo bash deployment/deploy-linux.sh <directory with these files>"
+fi
