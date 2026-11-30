@@ -71,7 +71,11 @@ if [ "${1:-}" = --rollback ]; then
   [ -f "$releases/previous/SHA256SUMS" ] || die "There is no previous release."
   (cd "$releases/previous" && sha256sum -c --quiet SHA256SUMS) || die "The previous release is damaged."
   install_all "$releases/previous" || die "Rollback failed."
-  echo "Rolled back to the previous release."
+  # Record what now runs, as after a deployment (runtime-acceptance.sh compares with current.sha256).
+  restored=$(readlink -f "$releases/previous")
+  (cd "$target" && sha256sum "${WARS[@]}") > "$releases/current.sha256"
+  ln -sfn "$restored" "$releases/current"
+  echo "Rolled back to the previous release ($restored)."
   exit 0
 fi
 
