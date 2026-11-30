@@ -71,7 +71,11 @@ if [ "${1:-}" = --rollback ]; then
   [ -f "$releases/previous/SHA256SUMS" ] || die "There is no previous release."
   (cd "$releases/previous" && sha256sum -c --quiet SHA256SUMS) || die "The previous release is damaged."
   install_all "$releases/previous" || die "Rollback failed."
-  echo "Rolled back to the previous release."
+  # Record what now runs, as after a deployment (runtime-acceptance.sh compares with current.sha256).
+  restored=$(readlink -f "$releases/previous")
+  (cd "$target" && sha256sum "${WARS[@]}") > "$releases/current.sha256"
+  ln -sfn "$restored" "$releases/current"
+  echo "Rolled back to the previous release ($restored)."
   exit 0
 fi
 
@@ -83,21 +87,22 @@ for w in "${WARS[@]}"; do [ -s "$source/$w" ] || die "$source/$w is missing or e
 [ -f "$source/SHA256SUMS" ] || die "$source/SHA256SUMS is missing; use deployment/deploy-linux.sh. Nothing was deployed."
 (cd "$source" && sha256sum -c --quiet SHA256SUMS) || die "Checksums do not match; nothing was deployed."
 
-have_previous=
+# Copy of the release running now. "previous" moves to it only once the new release has succeeded,
+# so after a failed and restored release, --rollback still goes back one real release.
+backup=
 if [ -f "$target/smart-museum.war" ]; then
   backup="$releases/backup-$(date +%Y%m%d-%H%M%S)"
   mkdir "$backup"
   for w in "${WARS[@]}"; do cp -p "$target/$w" "$backup/"; done
   (cd "$backup" && sha256sum "${WARS[@]}" > SHA256SUMS)
-  ln -sfn "$backup" "$releases/previous"
-  have_previous=1
 fi
 if ! install_all "$source"; then
-  [ -n "$have_previous" ] || die "Deployment failed and there is no earlier release to restore."
+  [ -n "$backup" ] || die "Deployment failed and there is no earlier release to restore."
   echo "Restoring the previous release..." >&2
-  install_all "$releases/previous" || die "Deployment failed AND the restore failed."
+  install_all "$backup" || die "Deployment failed AND the restore failed."
   die "Deployment failed; the previous release was restored."
 fi
+[ -z "$backup" ] || ln -sfn "$backup" "$releases/previous"
 (cd "$target" && sha256sum "${WARS[@]}") | tee "$releases/current.sha256"
 ln -sfn "$source" "$releases/current"
 # Keep the 5 most recent backups (and always the one "previous" points to).
