@@ -19,3 +19,24 @@ mosquitto/certs/
 
 # Release output of deployment/build-linux.sh
 /build/
+
+# Local AWS CLI install and installer (not source)
+/aws/
+/awscliv2.zip
+
+# Scratch and temporary output files
+/tatus
+/tmp_*.txt
+
+# Generated audits, reports and summaries (not shipped with the project)
+/*_REPORT.md
+/*_AUDIT.md
+/FINAL_*.md
+/END_OF_REPORT.md
+/OVERALL_*.md
+/README_FINAL.md
+/user_summary.md
+/P2.*.md
+deployment/*REPORT*.md
+deployment/*_AUDIT.md
+deployment/P2.*.md
