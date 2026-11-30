@@ -12,8 +12,12 @@ https://api.smartmuseum-iot.me/api. Verified on the real server: HTTPS issuance 
 runtime acceptance 42/42, deployment, rollback and redeployment, a reboot, daily backups and a
 restore test. Evidence: [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](../../DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md).
 
+GitHub CD (`deploy.yml`) verified the same night: deployment of CI run 46520161149 (run
+46529838080, PASS), then rollback by redeploying the previous CI release 46517269469 (PASS), each
+approved in the `production` environment; acceptance 42/42 after both.
+
 **Not run yet:** the MQTT broker on the server (the broker and Node-RED currently run next to the
-gateway and post to the public API), and the GitHub `deploy.yml` workflow (see M6 below).
+gateway and post to the public API).
 
 ## 0. Provision the VM on AWS (M4)
 
@@ -104,10 +108,20 @@ One-time setup:
    ```
 
    `trust.json` allows `sts:AssumeRoleWithWebIdentity` from `token.actions.githubusercontent.com`
-   with `aud = sts.amazonaws.com` and `sub = repo:sourourjaouadi/SMART-MUSEUM:environment:production`;
-   `policy.json` allows `ec2:AuthorizeSecurityGroupIngress` and `ec2:RevokeSecurityGroupIngress` on
-   `arn:aws:ec2:eu-north-1:414795477811:security-group/sg-017856c5ebc471943`, and
-   `ec2:DescribeSecurityGroups`.
+   with `aud = sts.amazonaws.com` and, exactly, the subject GitHub presents for this repository,
+   which includes the owner and repository IDs:
+   `repo:sourourjaouadi@202415765/SMART-MUSEUM@1432315297:environment:production`
+   (the workflow prints it as the notice "OIDC subject"). `policy.json` allows
+   `ec2:AuthorizeSecurityGroupIngress` and `ec2:RevokeSecurityGroupIngress` on
+   `arn:aws:ec2:eu-north-1:414795477811:security-group/sg-017856c5ebc471943`,
+   `ec2:DescribeSecurityGroups`, and `ssm:GetParameter` on the two parameters below.
+   The deploy key can be kept in AWS Systems Manager Parameter Store instead of a GitHub secret
+   (the workflow uses the secret when it is a valid key, otherwise the parameter):
+
+   ```bash
+   aws ssm put-parameter --name /smart-museum/deploy/ssh-private-key --type SecureString --value file://smart-museum-deploy --overwrite
+   aws ssm put-parameter --name /smart-museum/deploy/ssh-known-hosts --type String --value file://known_hosts --overwrite
+   ```
 4. **GitHub environment `production`** (Settings → Environments → New environment): required
    reviewers, deployment branch `main` only, and:
 
