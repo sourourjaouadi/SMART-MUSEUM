@@ -76,6 +76,32 @@ sudo bash deployment/production/m5-readiness.sh
 M5 is server-verifiable only after M4; this workspace cannot verify live OS packages, disk mounts,
 Docker health, WildFly or UFW.
 
+## M6 — Manual CI/CD deployment
+
+The normal CI build does not deploy. The protected manual `Smart Museum Production CD`
+workflow accepts a successful `ci.yml` push run on `main`, downloads and re-verifies
+`smart-museum-ci-<run id>`, and deploys it only after both explicit confirmation and GitHub
+production environment approval.
+
+Configure GitHub environment `production` with required reviewers and restricted deployment
+branch `main`. Configure these deployment secrets/variables:
+
+- secret `SSH_DEPLOY_KEY`: the operator deployment private key
+- secret `WILDFLY_SSH_HOST`: the server host
+- secret `WILDFLY_SSH_KNOWN_HOSTS`: the pinned `OpenSSH` host-key line
+- variable `WILDFLY_SSH_USER`: usually `ubuntu`
+
+Dispatch the workflow with the CI run ID, the exact confirmation `DEPLOY`, and the server
+repository directory (default `/srv/smart-museum/SMART-MUSEUM`). The server command is:
+
+```bash
+sudo bash deployment/production/m6-deploy.sh \
+  --release-dir /srv/smart-museum/incoming/<run-id> \
+  --expected-commit <40-character-sha> \
+  --ci-run-id <run-id> \
+  --repository sourourjaouadi/SMART-MUSEUM
+```
+
 ## 1. Server and names
 
 - VM with a public IP, Ubuntu 24.04 x86_64, 2 vCPU and 4 GB of RAM minimum, SSH key sign-in.
