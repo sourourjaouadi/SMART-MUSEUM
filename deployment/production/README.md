@@ -35,6 +35,47 @@ bash deployment/aws/m4-provision.sh stop                  # when not working: sa
 Credits are spent at on-demand rates: about 74 USD/month if the instance runs all the time, about
 8 USD/month when stopped (EBS and the public IPv4 are billed while stopped). Stop it when idle.
 
+## M5 — Bootstrap and hardening
+
+M5 starts only after M4 has provisioned the Ubuntu 24.04 server. From the repository checkout:
+
+```bash
+sudo bash deployment/production/m5-bootstrap.sh preflight
+sudo cp deployment/production/server.env.example /etc/smart-museum/server.env
+sudo nano /etc/smart-museum/server.env
+sudo bash deployment/production/m5-bootstrap.sh apply
+sudo bash deployment/production/m5-readiness.sh
+```
+
+`preflight` is fail-fast and read-only; it checks Ubuntu 24.04, x86_64 and required commands.
+`apply` runs the idempotent `setup-server.sh`, installs packages, creates the `smartmuseum` user,
+installs WildFly 42, configures the loopback listeners, enables UFW, creates swap and starts MongoDB
+before WildFly. Existing `prod.env`, `mongo.env` and deployed WildFly installations are preserved.
+The first setup asks for the bootstrap ADMIN account and generates secrets under
+`/etc/smart-museum` only; rerunning does not rotate or overwrite existing secrets.
+
+Prepare MongoDB storage before bootstrap:
+
+```bash
+sudo bash deployment/production/prepare-data-volume.sh --volume-id vol-...
+sudo bash deployment/production/prepare-data-volume.sh --volume-id vol-... --format
+```
+
+The read-only readiness command reports `PASS`, `FAIL`, `WARN` or `BLOCKED` for OS/architecture,
+packages, Docker/Compose, MongoDB, WildFly, Nginx, TLS, UFW, swap, memory, disk and public listeners.
+It does not restart services, create files or repair configuration. Exit status is non-zero if a
+`FAIL` or `BLOCKED` remains. A `WARN` does not change the exit status.
+
+M5 server verification is:
+
+```bash
+sudo bash deployment/production/runtime-acceptance.sh
+sudo bash deployment/production/m5-readiness.sh
+```
+
+M5 is server-verifiable only after M4; this workspace cannot verify live OS packages, disk mounts,
+Docker health, WildFly or UFW.
+
 ## 1. Server and names
 
 - VM with a public IP, Ubuntu 24.04 x86_64, 2 vCPU and 4 GB of RAM minimum, SSH key sign-in.

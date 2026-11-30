@@ -4,10 +4,24 @@ set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 [ "$(id -u)" = 0 ] || die "Run as root."
 load_hosts
+
+# M5 bootstrap guardrails: refuse unsupported hosts before installing or starting anything.
+if [ "${SMART_MUSEUM_TEST:-0}" != 1 ]; then
+  [ -r /etc/os-release ] || die "Cannot identify the operating system."
+  . /etc/os-release
+  [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] || die "Ubuntu 24.04 is required (found ${PRETTY_NAME:-unknown})."
+  case "$(uname -m)" in
+    x86_64|amd64) ;;
+    *) die "x86_64/amd64 architecture is required (found $(uname -m))." ;;
+  esac
+fi
 VERSION=42.0.0.Final
 SHA1=95d45f6b4eeeddeefb17aa329800ce90929799c8
 
 export DEBIAN_FRONTEND=noninteractive
+if [ "${SMART_MUSEUM_TEST:-0}" != 1 ]; then
+  command -v apt-get > /dev/null || die "apt-get is required."
+fi
 apt-get update -q
 apt-get install -yq openjdk-21-jre-headless nginx certbot curl unzip openssl procps ufw docker.io docker-compose-v2
 
