@@ -80,7 +80,7 @@ jobs:
           if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then fail "built from ${head_repo}, not ${GITHUB_REPOSITORY}."; fi
           if [ "$event" != "push" ]; then fail "triggered by ${event}; only push runs are deployable."; fi
           if [ "$branch" != "main" ]; then fail "built branch ${branch}; only main is deployable."; fi
-          [ "$status" = completed ] && [ "$conclusion" = success ] || fail "did not succeed (${status}/${conclusion})."
+          if [ "$status" != completed ] || [ "$conclusion" != success ]; then fail "did not succeed (${status}/${conclusion})."; fi
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "has no valid head SHA."
           git merge-base --is-ancestor "$sha" origin/main || fail "commit ${sha} is not on main."
           if [ -n "$EXPECTED_REF" ]; then
@@ -130,6 +130,10 @@ jobs:
     permissions:
       contents: read
       actions: read
+      id-token: write   # GitHub OIDC sign-in to AWS: no AWS key is stored in GitHub
+    env:
+      AWS_REGION: eu-north-1
+      SECURITY_GROUP_ID: ${{ vars.SECURITY_GROUP_ID }}
     steps:
       - name: Require explicit deployment confirmation
         env:
@@ -160,9 +164,33 @@ jobs:
           printf '%s\n' "$WILDFLY_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
 
+      # SSH (22) is open only to administrator addresses. The job signs in to AWS with GitHub OIDC
+      # (role limited to this security group), opens 22 for this runner's address only, and the
+      # last step always closes it again, even if the deployment fails or is cancelled.
+      - name: Sign in to AWS (GitHub OIDC, short-lived)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: eu-north-1
+          role-session-name: smart-museum-deploy-${{ github.run_id }}
+
+      - name: Open SSH for this runner only
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          [[ "$SECURITY_GROUP_ID" =~ ^sg-[0-9a-f]+$ ]] || { echo "::error::Variable SECURITY_GROUP_ID is not configured."; exit 1; }
+          ip=$(curl -fsS -m 10 https://checkip.amazonaws.com | tr -d '[:space:]')
+          [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "::error::Could not read the runner's public IPv4 address."; exit 1; }
+          echo "RUNNER_CIDR=$ip/32" >> "$GITHUB_ENV"
+          aws ec2 authorize-security-group-ingress --group-id "$SECURITY_GROUP_ID" \
+            --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$ip/32,Description=github-actions-run-$RUN_ID}]" > /dev/null
+          echo "SSH temporarily allowed from $ip/32"
+          sleep 5
+
       - name: Stage and deploy on the production server
         env:
           RUN_ID: ${{ inputs.ci_run_id }}
+          SHA: ${{ needs.verify-release.outputs.sha }}
           SERVER_HOST: ${{ secrets.WILDFLY_SSH_HOST }}
           SERVER_USER: ${{ vars.WILDFLY_SSH_USER || 'ubuntu' }}
           SERVER_REPO_DIR: ${{ inputs.server_repo_dir }}
@@ -170,9 +198,23 @@ jobs:
           [ -n "$SERVER_HOST" ] || { echo "::error::WILDFLY_SSH_HOST is not configured."; exit 1; }
           [[ "$SERVER_USER" =~ ^[A-Za-z_][A-Za-z0-9_-]*$ ]] || { echo "::error::Invalid deployment SSH user."; exit 1; }
           stage="/srv/smart-museum/incoming/$RUN_ID"
+          # The server checkout must run the deployment scripts of the commit being deployed.
           ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
-            "$SERVER_USER@$SERVER_HOST" "sudo install -d -m 700 '$stage' && sudo find '$stage' -mindepth 1 -maxdepth 1 -exec rm -rf -- {} \\;"
+            "$SERVER_USER@$SERVER_HOST" "sudo git -C '$SERVER_REPO_DIR' fetch -q origin main && sudo git -C '$SERVER_REPO_DIR' checkout -q --detach '$SHA' && sudo git -C '$SERVER_REPO_DIR' log --oneline -1"
+          # Upload as the SSH user into its own folder, then move into the root-only stage directory.
+          upload="/tmp/smart-museum-upload-$RUN_ID"
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "$SERVER_USER@$SERVER_HOST" "rm -rf '$upload' && mkdir -m 700 '$upload'"
           scp -i ~/.ssh/deploy_key -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
-            release/* "$SERVER_USER@$SERVER_HOST:$stage/"
+            release/* "$SERVER_USER@$SERVER_HOST:$upload/"
           ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
-            "$SERVER_USER@$SERVER_HOST" "sudo bash '$SERVER_REPO_DIR/deployment/production/m6-deploy.sh' --release-dir '$stage' --expected-commit '${{ needs.verify-release.outputs.sha }}' --ci-run-id '$RUN_ID' --repository '${GITHUB_REPOSITORY}'"
+            "$SERVER_USER@$SERVER_HOST" "sudo install -d -m 700 '$stage' && sudo find '$stage' -mindepth 1 -maxdepth 1 -exec rm -rf -- {} \\; && sudo cp '$upload'/* '$stage/' && rm -rf '$upload'"
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "$SERVER_USER@$SERVER_HOST" "sudo bash '$SERVER_REPO_DIR/deployment/production/m6-deploy.sh' --release-dir '$stage' --expected-commit '$SHA' --ci-run-id '$RUN_ID' --repository '${GITHUB_REPOSITORY}'"
+
+      - name: Close SSH for this runner (always)
+        if: ${{ always() && env.RUNNER_CIDR != '' }}
+        run: |
+          aws ec2 revoke-security-group-ingress --group-id "$SECURITY_GROUP_ID" \
+            --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$RUNNER_CIDR}]" > /dev/null
+          echo "SSH rule for $RUNNER_CIDR removed"
