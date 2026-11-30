@@ -168,6 +168,7 @@ jobs:
           ssh-keygen -y -f ~/.ssh/deploy_key > ~/.ssh/deploy_key.pub \
             || { echo "::error::SSH_DEPLOY_KEY is not a valid private key (paste the whole file, BEGIN and END lines included)."; exit 1; }
           echo "::notice title=Deploy key fingerprint::$(ssh-keygen -lf ~/.ssh/deploy_key.pub)"
+          echo "::notice title=Deploy public key (for authorized_keys)::$(cat ~/.ssh/deploy_key.pub)"
           echo "::notice title=Pinned server key::$(ssh-keygen -lf ~/.ssh/known_hosts)"
 
       # SSH (22) is open only to administrator addresses. The job signs in to AWS with GitHub OIDC
