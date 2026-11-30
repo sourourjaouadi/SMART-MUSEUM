@@ -18,7 +18,9 @@ LABEL=museum-data
 MOUNT_POINT=/srv/smart-museum
 FSTAB=${SMART_MUSEUM_FSTAB:-/etc/fstab}
 MIN_BYTES=$((8 * 1024 * 1024 * 1024))
-device= volume= format=0
+device=''
+volume=''
+format=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --device) device=${2:?--device needs a path}; shift 2 ;;
@@ -82,8 +84,8 @@ fi
 uuid=$(blkid -o value -s UUID "$device")
 [ -n "$uuid" ] || die "No UUID on $device."
 mkdir -p "$MOUNT_POINT"
-if ! grep -qE "^UUID=$uuid[[:space:]]" "$FSTAB"; then
-  grep -qE "^[^#]*[[:space:]]$MOUNT_POINT[[:space:]]" "$FSTAB" && die "$FSTAB already mounts something else on $MOUNT_POINT."
+if ! grep -qE "^UUID=${uuid}[[:space:]]" "$FSTAB"; then
+  grep -qE "^[^#]*[[:space:]]${MOUNT_POINT}[[:space:]]" "$FSTAB" && die "$FSTAB already mounts something else on $MOUNT_POINT."
   cp -p "$FSTAB" "$FSTAB.before-smart-museum-$(date +%Y%m%d-%H%M%S)"
   printf 'UUID=%s %s ext4 defaults,nofail,noatime 0 2\n' "$uuid" "$MOUNT_POINT" >> "$FSTAB"
 fi
