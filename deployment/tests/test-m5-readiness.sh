@@ -121,7 +121,7 @@ test_unexpected_public_ports() {
 
 # 2g. Scoped loopback 127.0.0.53%lo:53 not flagged
 test_scoped_loopback() {
-  bad=$(printf 'LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*\n' | parse_listeners)
+  bad=$(printf '%s\n' 'LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*' | parse_listeners)
   [ -z "$bad" ] || ft "Scoped loopback: 127.0.0.53%lo:53 flagged ($bad)"
   pt "Scoped loopback: 127.0.0.53%lo:53 not flagged"
 }
