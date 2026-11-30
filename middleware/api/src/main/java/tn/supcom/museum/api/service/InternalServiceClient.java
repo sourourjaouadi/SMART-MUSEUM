@@ -125,7 +125,20 @@ public class InternalServiceClient {
                     error == null || error.message == null ? "Internal service request failed" : error.message);
         } finally { response.close(); }
     }
-    private static Client client() { return ClientBuilder.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build(); }
+    /**
+     * One client per call, closed by the caller (try-with-resources). For HTTPS to CORE and IAM, the
+     * client trusts only the internal certificate named by INTERNAL_TLS_CA_CERT; host name verification
+     * stays enabled (see {@link InternalTls}).
+     */
+    private static Client client() {
+        ClientBuilder builder = ClientBuilder.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS);
+        try {
+            InternalTls.fromEnvironment().ifPresent(builder::sslContext);
+        } catch (IllegalStateException e) {
+            throw new ApiException(503, "SERVICE_UNAVAILABLE", "Internal TLS trust is not configured correctly");
+        }
+        return builder.build();
+    }
     private static String base(String name) {
         String value = System.getenv(name);
         if (value == null || value.isBlank()) throw new ApiException(503, "SERVICE_UNAVAILABLE", name + " is not configured");

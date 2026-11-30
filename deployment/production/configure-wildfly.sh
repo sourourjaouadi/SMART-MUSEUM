@@ -21,13 +21,12 @@ if ! "$WILDFLY_HOME/bin/jboss-cli.sh" --file="$cli" || ! grep -q '<server name="
   cp -p "$before" "$config"
   die "WildFly CLI failed; the previous standalone.xml was restored."
 fi
-# The API must trust the internal certificate when it calls CORE and IAM.
+# The API trusts the internal certificate through INTERNAL_TLS_CA_CERT (prod.env), only for its calls
+# to CORE and IAM. No JVM-wide trust store is installed: the JDK authorities stay unchanged.
+[ -n "${INTERNAL_TLS_CA_CERT:-}" ] || die "INTERNAL_TLS_CA_CERT is missing from $CONF/prod.env (see create-secrets.sh)."
+[ -s "$INTERNAL_TLS_CA_CERT" ] || die "$INTERNAL_TLS_CA_CERT is missing or empty."
 conf="$WILDFLY_HOME/bin/standalone.conf"
-if ! grep -q "smart-museum truststore" "$conf"; then
-  {
-    echo
-    echo "# smart-museum truststore"
-    echo "JAVA_OPTS=\"\$JAVA_OPTS -Djavax.net.ssl.trustStore=$CONF/tls/truststore -Djavax.net.ssl.trustStorePassword=changeit\""
-  } >> "$conf"
+if grep -q "smart-museum truststore" "$conf"; then
+  die "$conf still sets the old JVM-wide smart-museum truststore; remove those two lines."
 fi
 echo "WildFly configured: proxy listener 127.0.0.1:8180, CORE/IAM on https://localhost:8443 only."

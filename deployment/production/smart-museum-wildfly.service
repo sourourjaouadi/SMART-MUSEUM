@@ -1,15 +1,21 @@
 [Unit]
 Description=Smart Museum WildFly
 After=network-online.target docker.service
-Wants=network-online.target
+Wants=network-online.target docker.service
 
 [Service]
 User=smartmuseum
 Group=smartmuseum
 EnvironmentFile=/etc/smart-museum/prod.env
-ExecStart=/opt/smart-museum/wildfly/bin/standalone.sh -c standalone.xml
+# Bounded JVM memory (WildFly 42 sets no Metaspace limit by default). Override with a drop-in
+# (systemctl edit smart-museum-wildfly) if the server has more or less than 4 GB of RAM.
+# JAVA_HOME (Java 21) is set by setup-server.sh in smart-museum-wildfly.service.d/java.conf.
+Environment="JBOSS_JAVA_SIZING=-Xms256m -Xmx1024m -XX:MetaspaceSize=96m -XX:MaxMetaspaceSize=384m"
+# Public listener (Nginx upstream, 8180) and management (9990) on loopback only.
+ExecStart=/opt/smart-museum/wildfly/bin/standalone.sh -c standalone.xml -b 127.0.0.1 -bmanagement 127.0.0.1
 Restart=on-failure
 RestartSec=10
+TimeoutStopSec=60
 SuccessExitStatus=143
 NoNewPrivileges=true
 PrivateTmp=true

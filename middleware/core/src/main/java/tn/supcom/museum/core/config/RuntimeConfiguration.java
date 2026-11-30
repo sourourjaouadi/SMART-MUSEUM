@@ -5,6 +5,7 @@ import java.util.Base64;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /** Validates process configuration before startup observers access MongoDB or seed data. */
 public final class RuntimeConfiguration {
@@ -29,6 +30,7 @@ public final class RuntimeConfiguration {
         if (profile.equals("prod") && (host.toLowerCase(Locale.ROOT).contains(":27018")
                 || database.equalsIgnoreCase("museum_m2_sandbox") || database.equalsIgnoreCase("museum")))
             throw new IllegalStateException("PROD must not use the M2 development MongoDB sandbox or museum database");
+        mongoAuthentication(env::get, profile);
         if (required(env, "INTER_SERVICE_TOKEN").length() < 32)
             throw new IllegalStateException("INTER_SERVICE_TOKEN must contain at least 32 characters");
         String seed = required(env, "SEED_DEVICES");
@@ -38,6 +40,29 @@ public final class RuntimeConfiguration {
         URI broker = URI.create(mqtt);
         if (broker.getHost() == null || !("mqtt".equals(broker.getScheme()) || "mqtts".equals(broker.getScheme())))
             throw new IllegalStateException("MQTT_BROKER_URI must be an mqtt:// or mqtts:// URI");
+    }
+
+    /**
+     * MongoDB authentication (create-secrets.sh): PROD requires the user, the password and the
+     * authentication database; the mechanism, when set, must be SCRAM. A partial set is refused in
+     * every profile, because JNoSQL would otherwise fail later with a less precise error.
+     */
+    static void mongoAuthentication(Function<String, String> env, String profile) {
+        boolean user = present(env, "JNOSQL_MONGODB_USER");
+        boolean password = present(env, "JNOSQL_MONGODB_PASSWORD");
+        boolean source = present(env, "JNOSQL_MONGODB_AUTHENTICATION_SOURCE");
+        if (profile.equals("prod") && !user)
+            throw new IllegalStateException("PROD requires MongoDB authentication: set JNOSQL_MONGODB_USER, JNOSQL_MONGODB_PASSWORD and JNOSQL_MONGODB_AUTHENTICATION_SOURCE");
+        if ((user || password || source) && !(user && password && source))
+            throw new IllegalStateException("Set JNOSQL_MONGODB_USER, JNOSQL_MONGODB_PASSWORD and JNOSQL_MONGODB_AUTHENTICATION_SOURCE together");
+        String mechanism = env.apply("JNOSQL_MONGODB_AUTHENTICATION_MECHANISM");
+        if (mechanism != null && !mechanism.isBlank() && !Set.of("SCRAM-SHA-256", "SCRAM-SHA-1").contains(mechanism.trim()))
+            throw new IllegalStateException("JNOSQL_MONGODB_AUTHENTICATION_MECHANISM must be SCRAM-SHA-256 or SCRAM-SHA-1");
+    }
+
+    private static boolean present(Function<String, String> env, String name) {
+        String value = env.apply(name);
+        return value != null && !value.isBlank();
     }
 
     static void validate(Map<String, String> env) {

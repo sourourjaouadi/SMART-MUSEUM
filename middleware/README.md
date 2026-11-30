@@ -1,6 +1,6 @@
 # Middleware Smart Museum (P2)
 
-Jakarta EE 11, WildFly 41/42, Java 21, MongoDB via Jakarta NoSQL et Jakarta Data (Eclipse JNoSQL).
+Jakarta EE 11, WildFly 42.0.0.Final, Java 21, MongoDB via Jakarta NoSQL et Jakarta Data (Eclipse JNoSQL).
 
 ## Architecture: three independently deployed applications
 `middleware/pom.xml` builds three WARs and one shared HTTP-contract JAR. The
@@ -58,6 +58,9 @@ when deliberately rotating the inter-service token in the same DEV process.
 $env:WILDFLY_HOME = 'C:\wildfly-41.0.1.Final\wildfly-42.0.0.Final'
 .\deployment\start-wildfly.ps1 -Profile dev
 ```
+
+The folder name above is only the location on the original development PC: the server inside it
+is WildFly 42.0.0.Final, the only supported version (DEV and PROD).
 
 `start-wildfly.ps1` imports the ignored `middleware/config/dev.env` into its
 process, validates the profile, refuses occupied HTTP/management ports, and
