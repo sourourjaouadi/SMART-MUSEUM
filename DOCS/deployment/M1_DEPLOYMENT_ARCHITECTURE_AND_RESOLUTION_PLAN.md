@@ -619,3 +619,23 @@ No unverified choice is marked confirmed. DECIDED items are design decisions gro
 **Repository state:** Branch `main`, HEAD `a5e02c3`, unchanged; all pre-existing untracked files preserved.
 
 **M1 completion status:** Complete. Design and audit phase finished; no implementation started. Recommended next milestone: M2 (AWS cost & infrastructure eligibility gate).
+
+---
+
+## 20. Roadmap status (updated 2026-11-30)
+
+Status of the section 16 roadmap. Evidence: [`M3_M4_EXECUTION_REPORT.md`](M3_M4_EXECUTION_REPORT.md).
+The sequence and the scope of each milestone are unchanged.
+
+| Milestone | Status | Evidence | Next gate |
+|---|---|---|---|
+| M0 Readiness audit | DONE | `M0_DEPLOYMENT_READINESS_AUDIT.md` | — |
+| M1 Architecture & plan | DONE | This document | — |
+| M2 AWS cost & eligibility gate | ANALYSIS DONE, **APPROVAL PENDING** | Execution report §6 (Free plan instance list, eu-north-1 prices, monthly estimate). No separate M2 document exists in the repository. | Team approves the instance type and budget; budget alerts are created first (`m4-provision.sh apply` does this) |
+| M3 Linux deployment preparation | IMPLEMENTATION COMPLETE; **runtime acceptance BLOCKED locally** | PR #17, branch `feature/m3-m4-deployment-prep`; local build/tests/release verification; GitHub CI run 46414743985 | "WildFly starts in prod with internal HTTPS + MongoDB auth, `/api/health` healthy" runs on the first server with `runtime-acceptance.sh` (no WildFly/MongoDB/Docker on the build workstation) |
+| M4 AWS VM provisioning | **READY TO EXECUTE, NOT EXECUTED** | `deployment/aws/m4-provision.sh` (plan/preflight/apply/verify), 31 stubbed tests; `prepare-data-volume.sh`, 25 tests | M2 approval + explicit authorization to create resources; then `apply`, `verify` (SSH) = M4 acceptance |
+| M5 Server bootstrap & hardening | NOT STARTED (scripts ready) | `setup-server.sh`, `create-secrets.sh`, `runtime-acceptance.sh` | M4 |
+| M6 CI/CD to EC2 | NOT STARTED (artifact contract and gating done in M3) | `ci.yml`, `deploy.yml` | M5; `production` environment with reviewers; SSH secrets |
+| M7 DNS & HTTPS | NOT STARTED | `enable-https.sh`, Nginx templates | M5; Namecheap A records |
+| M8 Application deployment & IoT | NOT STARTED | — | M6, M7; DEV token rotation (P1+P2) before closing |
+| M9 Acceptance & demo | NOT STARTED | — | M8 |
