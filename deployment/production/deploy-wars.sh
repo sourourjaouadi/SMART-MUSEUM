@@ -2,7 +2,7 @@
 # deploy-wars.sh <directory with the five WARs>   deploy, check, restore on failure
 # deploy-wars.sh --rollback                       restore the previous release
 # deploy-wars.sh --check                          health checks only (nothing is deployed)
-# If the directory contains SHA256SUMS, the files must match it.
+# The directory must contain SHA256SUMS and the files must match it.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 load_hosts
@@ -77,9 +77,10 @@ fi
 
 source=${1:?directory with the five WARs}
 for w in "${WARS[@]}"; do [ -s "$source/$w" ] || die "$source/$w is missing or empty."; done
-if [ -f "$source/SHA256SUMS" ]; then
-  (cd "$source" && sha256sum -c --quiet SHA256SUMS) || die "Checksums do not match; nothing was deployed."
-fi
+# Checksums are mandatory. Releases come through deployment/deploy-linux.sh, which also verifies
+# the provenance manifest (CI build, committed sources, tests) before calling this script.
+[ -f "$source/SHA256SUMS" ] || die "$source/SHA256SUMS is missing; use deployment/deploy-linux.sh. Nothing was deployed."
+(cd "$source" && sha256sum -c --quiet SHA256SUMS) || die "Checksums do not match; nothing was deployed."
 
 have_previous=
 if [ -f "$target/smart-museum.war" ]; then
@@ -97,3 +98,8 @@ if ! install_all "$source"; then
   die "Deployment failed; the previous release was restored."
 fi
 (cd "$target" && sha256sum "${WARS[@]}") | tee "$releases/current.sha256"
+# Keep the 5 most recent backups (and always the one "previous" points to).
+keep=$(readlink -f "$releases/previous" 2> /dev/null || true)
+find "$releases" -maxdepth 1 -type d -name 'backup-*' -printf '%f\n' | sort -r | tail -n +6 | while read -r old; do
+  [ "$releases/$old" = "$keep" ] || rm -rf -- "${releases:?}/$old"
+done

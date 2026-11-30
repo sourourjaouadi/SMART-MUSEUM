@@ -2,8 +2,14 @@ name: Smart Museum Production CD
 
 # Manual only (workflow_dispatch). M3 scope: retrieve and verify the release package of a
 # successful "Smart Museum Full-Project CI" run (ci.yml). Nothing is deployed and no server
-# secret is used yet: the SSH deployment job (environment "production", host and key secrets,
-# deployment/deploy-linux.sh on the server) is added in M6, once the server exists.
+# secret is used yet: the SSH deployment job (environment "production" with required reviewers,
+# host and key secrets, deployment/deploy-linux.sh on the server) is added in M6.
+#
+# Accepted source (anything else is refused before the download):
+#   a completed, successful run of .github/workflows/ci.yml, triggered by a push to main of this
+#   repository (no pull request, no fork, no other branch), whose commit is on main.
+# The package must then pass deployment/verify-release.sh --require-ci against that run: same run
+# id, repository, ref refs/heads/main and commit, committed sources, tests executed.
 #
 # Artifact contract (produced by ci.yml, job "release"):
 #   name   smart-museum-ci-<ci run id>
@@ -14,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       ci_run_id:
-        description: ID of a successful "Smart Museum Full-Project CI" run (the number in its URL)
+        description: ID of a successful "Smart Museum Full-Project CI" push run on main (the number in its URL)
         required: true
         type: string
       git_ref:
@@ -37,11 +43,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
+          ref: main
           fetch-depth: 0
 
-      - name: Check the CI run
+      - name: Check the CI run (workflow, event, branch, repository, result, commit)
         id: run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,23 +58,27 @@ jobs:
           [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::ci_run_id must be a number."; exit 1; }
           run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
           path=$(jq -r '.path' <<< "$run")
+          event=$(jq -r '.event' <<< "$run")
+          branch=$(jq -r '.head_branch' <<< "$run")
+          head_repo=$(jq -r '.head_repository.full_name' <<< "$run")
+          status=$(jq -r '.status' <<< "$run")
           conclusion=$(jq -r '.conclusion' <<< "$run")
           sha=$(jq -r '.head_sha' <<< "$run")
-          if [ "$path" != ".github/workflows/ci.yml" ]; then
-            echo "::error::Run ${RUN_ID} is not a run of ci.yml (found: ${path})."; exit 1
-          fi
-          if [ "$conclusion" != "success" ]; then
-            echo "::error::Run ${RUN_ID} did not succeed (conclusion: ${conclusion})."; exit 1
-          fi
+          fail() { echo "::error::Run ${RUN_ID}: $*"; exit 1; }
+          [ "$path" = ".github/workflows/ci.yml" ] || fail "not a run of .github/workflows/ci.yml (found: ${path})."
+          if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then fail "built from ${head_repo}, not ${GITHUB_REPOSITORY}."; fi
+          if [ "$event" != "push" ]; then fail "triggered by ${event}; only push runs are deployable."; fi
+          if [ "$branch" != "main" ]; then fail "built branch ${branch}; only main is deployable."; fi
+          [ "$status" = completed ] && [ "$conclusion" = success ] || fail "did not succeed (${status}/${conclusion})."
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "has no valid head SHA."
+          git merge-base --is-ancestor "$sha" origin/main || fail "commit ${sha} is not on main."
           if [ -n "$EXPECTED_REF" ]; then
             expected=$(git rev-parse --verify --quiet "${EXPECTED_REF}^{commit}") \
-              || { echo "::error::git_ref ${EXPECTED_REF} is not a commit of this repository."; exit 1; }
-            if [ "$expected" != "$sha" ]; then
-              echo "::error::Run ${RUN_ID} built ${sha}, not ${EXPECTED_REF} (${expected})."; exit 1
-            fi
+              || fail "git_ref ${EXPECTED_REF} is not a commit of this repository."
+            [ "$expected" = "$sha" ] || fail "built ${sha}, not ${EXPECTED_REF} (${expected})."
           fi
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
-          echo "CI run ${RUN_ID}: ci.yml, success, commit ${sha}"
+          echo "CI run ${RUN_ID}: ci.yml, push to main, success, commit ${sha}"
 
       - name: Download smart-museum-ci-${{ inputs.ci_run_id }}
         uses: actions/download-artifact@v4
@@ -77,10 +88,13 @@ jobs:
           run-id: ${{ inputs.ci_run_id }}
           github-token: ${{ github.token }}
 
-      - name: Verify layout, checksums and manifest
+      - name: Verify layout, checksums and provenance against the run
         env:
           SHA: ${{ steps.run.outputs.sha }}
-        run: bash deployment/verify-release.sh release "$SHA"
+          RUN_ID: ${{ inputs.ci_run_id }}
+        run: >-
+          bash deployment/verify-release.sh --require-ci --ci-run-id "$RUN_ID"
+          --repository "$GITHUB_REPOSITORY" --ref refs/heads/main --expected-commit "$SHA" release
 
       - name: Summary
         env:
@@ -89,7 +103,7 @@ jobs:
         run: |
           {
             echo "### Release smart-museum-ci-${RUN_ID} verified"
-            echo "Commit: \`${SHA}\`"
+            echo "Commit: \`${SHA}\` (push to main, CI run ${RUN_ID})"
             echo '```'
             cat release/SHA256SUMS
             echo '```'
