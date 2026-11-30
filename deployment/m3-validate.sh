@@ -75,6 +75,8 @@ run release-tests "verify-release.sh valid and invalid packages" bash deployment
 run backup-tests "backup-db.sh: password never on a command line, restore safeguards" bash deployment/tests/test-backup-db.sh
 run volume-tests "prepare-data-volume.sh: refusals, confirmation, idempotence, fstab" bash deployment/tests/test-prepare-data-volume.sh
 run m4-tests "m4-provision.sh with a stub aws: no unconfirmed mutation, idempotent, verify" bash deployment/tests/test-m4-provision.sh
+run m5-tests "m5 bootstrap/readiness contracts" bash deployment/tests/test-m5.sh
+run m6-tests "m6 deployment/rollback workflow contracts" bash deployment/tests/test-m6.sh
 run secret-scan "no secret-like value in tracked files" "$PYTHON" -I deployment/tests/check_secrets.py
 if command -v docker > /dev/null && docker compose version > /dev/null 2>&1; then
   compose() {

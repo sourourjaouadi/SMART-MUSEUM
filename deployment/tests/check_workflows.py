@@ -6,9 +6,9 @@
 Every workflow parses, declares top-level permissions, pins actions to a version, has valid
 "needs", and does not use pull_request_target. The release artifact contract holds:
   ci.yml      uploads build/release/ as smart-museum-ci-${{ github.run_id }} and re-verifies it;
-  deploy.yml  is workflow_dispatch only, read-only permissions, no secret, downloads
-              smart-museum-ci-${{ inputs.ci_run_id }} from that run and verifies it with --require-ci,
-              and only accepts push runs of ci.yml on main from this repository.
+  deploy.yml  is workflow_dispatch only, read-only permissions, uses an explicit production
+              environment, downloads smart-museum-ci-${{ inputs.ci_run_id }} from that run,
+              verifies it with --require-ci, and only accepts push runs of ci.yml on main.
 """
 import glob
 import os
@@ -96,12 +96,18 @@ else:
     if any(v != "read" for v in perms.values()) or set(perms) - {"contents", "actions"}:
         error("deploy.yml", f"permissions must be read-only contents/actions, found {perms}")
     deploy_text = open(os.path.join(ROOT, ".github", "workflows", "deploy.yml"), encoding="utf-8").read()
-    if "secrets." in deploy_text:
-        error("deploy.yml", "must not use secrets before M6")
+    if deploy.get("concurrency", {}).get("group") != "smart-museum-production":
+        error("deploy.yml", "must use the smart-museum-production concurrency group")
+    if set(triggers(deploy)) != {"workflow_dispatch"}:
+        error("deploy.yml", "must be triggered by workflow_dispatch only")
     downloads = [s for _, s in steps(deploy) if str(s.get("uses", "")).startswith("actions/download-artifact@")]
-    if len(downloads) != 1 or downloads[0].get("with", {}).get("name") != "smart-museum-ci-${{ inputs.ci_run_id }}" \
-            or downloads[0]["with"].get("run-id") != "${{ inputs.ci_run_id }}":
-        error("deploy.yml", "must download smart-museum-ci-${{ inputs.ci_run_id }} with run-id ${{ inputs.ci_run_id }}")
+    matching_downloads = [
+        s for s in downloads
+        if s.get("with", {}).get("name") == "smart-museum-ci-${{ inputs.ci_run_id }}"
+        and s["with"].get("run-id") == "${{ inputs.ci_run_id }}"
+    ]
+    if len(matching_downloads) != 2:
+        error("deploy.yml", "both verification and deployment must download the exact CI run artifact")
     for needle, why in [
         ("--require-ci", "verify with --require-ci"),
         ('"$event" != "push"', "accept push runs only"),
@@ -111,8 +117,16 @@ else:
     ]:
         if needle not in deploy_text:
             error("deploy.yml", f"must {why} (missing: {needle})")
-    if re.search(r"^\s*(ssh|scp|rsync)\s", deploy_text, re.MULTILINE):
-        error("deploy.yml", "SSH deployment belongs to M6")
+    deploy_jobs = deploy.get("jobs", {})
+    prod = deploy_jobs.get("deploy")
+    if not prod or prod.get("environment") != "production":
+        error("deploy.yml", "the deployment job must use the protected 'production' environment")
+    if prod:
+        deploy_job_text = str(prod)
+        if "DEPLOY" not in deploy_job_text:
+            error("deploy.yml", "the deployment job must require explicit DEPLOY confirmation")
+        if "SSH_DEPLOY_KEY" not in deploy_job_text or "WILDFLY_SSH_HOST" not in deploy_job_text:
+            error("deploy.yml", "deployment must configure only the SSH key and host secrets")
 
 for message in errors:
     print(f"check-workflows: ERROR: {message}", file=sys.stderr)

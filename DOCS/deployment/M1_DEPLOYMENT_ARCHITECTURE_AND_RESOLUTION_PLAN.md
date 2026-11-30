@@ -635,7 +635,7 @@ The sequence and the scope of each milestone are unchanged.
 | M3 Linux deployment preparation | IMPLEMENTATION COMPLETE; **runtime acceptance BLOCKED locally** | PR #17, branch `feature/m3-m4-deployment-prep`; local build/tests/release verification; GitHub CI run 46414743985 | "WildFly starts in prod with internal HTTPS + MongoDB auth, `/api/health` healthy" runs on the first server with `runtime-acceptance.sh` (no WildFly/MongoDB/Docker on the build workstation) |
 | M4 AWS VM provisioning | **READY TO EXECUTE, NOT EXECUTED** | `deployment/aws/m4-provision.sh` (plan/preflight/apply/verify), 31 stubbed tests; `prepare-data-volume.sh`, 25 tests | M2 approval + explicit authorization to create resources; then `apply`, `verify` (SSH) = M4 acceptance |
 | M5 Server bootstrap & hardening | IMPLEMENTATION COMPLETE; **server verification BLOCKED by M4** | `m5-bootstrap.sh`, `m5-readiness.sh`, `setup-server.sh`, `create-secrets.sh`, `runtime-acceptance.sh`, `test-m5.sh` | M4 execution, then server bootstrap and runtime acceptance |
-| M6 CI/CD to EC2 | NOT STARTED (artifact contract and gating done in M3) | `ci.yml`, `deploy.yml` | M5; `production` environment with reviewers; SSH secrets |
+| M6 CI/CD to EC2 | IMPLEMENTATION COMPLETE; **live deployment BLOCKED** | `ci.yml`, `deploy.yml`, `m6-deploy.sh`, `test-m6.sh` | M5 server acceptance; configure the protected `production` environment and SSH secrets |
 | M7 DNS & HTTPS | NOT STARTED | `enable-https.sh`, Nginx templates | M5; Namecheap A records |
 | M8 Application deployment & IoT | NOT STARTED | — | M6, M7; DEV token rotation (P1+P2) before closing |
 | M9 Acceptance & demo | NOT STARTED | — | M8 |
