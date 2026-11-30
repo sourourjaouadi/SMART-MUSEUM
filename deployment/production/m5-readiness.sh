@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Read-only consolidated M5 readiness check.
+# Output categories: PASS, FAIL, WARN, BLOCKED. It never repairs or restarts services.
+set -u
+. "$(dirname "$0")/lib.sh"
+CONF=${SMART_MUSEUM_CONF:-/etc/smart-museum}
+BASE=${SMART_MUSEUM_BASE:-/opt/smart-museum}
+fail=0
+warn=0
+blocked=0
+
+record() {
+  printf '%-8s %s\n' "$1" "$2"
+  case "$1" in
+    FAIL) fail=$((fail + 1));;
+    WARN) warn=$((warn + 1));;
+    BLOCKED) blocked=$((blocked + 1));;
+  esac
+}
+blocked_missing() {
+  record BLOCKED "$1; remediation: install/prepare it with m5-bootstrap.sh and deploy M5 prerequisites."
+}
+
+if [ -r /etc/os-release ]; then
+  . /etc/os-release
+  [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] && record PASS "Operating system: Ubuntu 24.04" || record FAIL "Operating system mismatch: found ${PRETTY_NAME:-unknown}; remediation: use Ubuntu 24.04 x86_64."
+else
+  record FAIL "Operating system is unknown; remediation: run on Ubuntu 24.04."
+fi
+case "$(uname -m 2>/dev/null || true)" in x86_64|amd64) record PASS "Architecture: x86_64";; *) record FAIL "Architecture unsupported: $(uname -m 2>/dev/null); remediation: use x86_64.";; esac
+
+missing=
+for tool in apt-get curl openssl java systemctl ss docker findmnt ufw nginx certbot; do
+  command -v "$tool" > /dev/null 2>&1 || missing="$missing $tool"
+done
+[ -z "$missing" ] && record PASS "Required tools present" || record FAIL "Missing prerequisite tools:$missing; remediation: rerun m5-bootstrap.sh apply."
+
+if command -v docker > /dev/null 2>&1; then
+  docker info > /dev/null 2>&1 && record PASS "Docker daemon available" || record WARN "Docker daemon unavailable; remediation: start Docker and rerun."
+  docker compose version > /dev/null 2>&1 && record PASS "Docker Compose available" || record FAIL "Docker Compose unavailable; remediation: install docker-compose-v2."
+else
+  blocked_missing "Docker unavailable"
+fi
+
+if [ -f "$CONF/prod.env" ]; then
+  stat -c 'mode=%a owner=%U' "$CONF/prod.env" 2>/dev/null | grep -q 'mode=600.*owner=root' &&
+    record PASS "prod.env permissions root:0600" ||
+    record FAIL "prod.env permission is unsafe; remediation: install -o root -g root -m 600 $CONF/prod.env."
+else
+  record BLOCKED "prod.env missing; remediation: run create-secrets.sh on the server."
+fi
+
+data_dir=${MONGO_DATA_DIR:-/srv/smart-museum/mongo}
+if [ -f "$CONF/server.env" ]; then
+  # shellcheck disable=SC1091
+  . "$CONF/server.env"
+fi
+data_dir=${MONGO_DATA_DIR:-/srv/smart-museum/mongo}
+if [ -d "$data_dir" ]; then
+  mount=$(findmnt -n -o TARGET --target "$data_dir" 2>/dev/null || echo unknown)
+  [ "$mount" != / ] && [ "$mount" != unknown ] && record PASS "MongoDB data mount: $data_dir -> $mount" ||
+    record FAIL "MongoDB data is missing or on root filesystem; remediation: prepare and mount a dedicated volume."
+else
+  record FAIL "MongoDB data directory missing: $data_dir; remediation: prepare the data volume."
+fi
+
+if command -v docker > /dev/null 2>&1; then
+  state=$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' smart-museum-prod-mongo 2>/dev/null || true)
+  [ -n "$state" ] && printf '%s' "$state" | grep -q 'running healthy' &&
+    record PASS "MongoDB container running and healthy" ||
+    record BLOCKED "MongoDB container state unavailable or unhealthy; remediation: inspect docker compose logs."
+fi
+
+if systemctl is-active --quiet smart-museum-wildfly 2>/dev/null; then
+  record PASS "WildFly systemd service active"
+else
+  record BLOCKED "WildFly systemd service inactive; remediation: inspect journalctl -u smart-museum-wildfly."
+fi
+if command -v nginx > /dev/null 2>&1; then
+  nginx -t > /dev/null 2>&1 && record PASS "Nginx configuration valid" || record FAIL "Nginx configuration invalid; remediation: run nginx -t."
+  systemctl is-active --quiet nginx 2>/dev/null && record PASS "Nginx service active" || record WARN "Nginx inactive; remediation: start or inspect nginx."
+else
+  blocked_missing "Nginx unavailable"
+fi
+
+cert=/etc/letsencrypt/live/smart-museum/fullchain.pem
+if [ -s "$cert" ]; then
+  openssl x509 -in "$cert" -noout -checkend 2592000 > /dev/null 2>&1 &&
+    record PASS "Production TLS certificate valid for 30+ days" ||
+    record WARN "TLS certificate missing or expires within 30 days; remediation: renew certbot certificates."
+else
+  record WARN "Production TLS certificate not found; remediation: run enable-https.sh after DNS and port 80 are ready."
+fi
+
+if command -v ufw > /dev/null 2>&1; then
+  ufw status 2>/dev/null | grep -q 'Status: active' &&
+    record PASS "UFW active" ||
+    record FAIL "UFW inactive; remediation: allow SSH/80/443 and enable ufw."
+fi
+
+swapon --show=NAME --noheadings 2>/dev/null | grep -q . &&
+  record PASS "Swap active" ||
+  record WARN "Swap inactive; remediation: rerun m5-bootstrap.sh apply or set SWAP_SIZE."
+
+mem_kb=$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+disk_pct=$(df -P /srv/smart-museum 2>/dev/null | awk 'NR==2 {gsub(/%/, "", $5); print $5}' || echo 0)
+[ "${mem_kb:-0}" -ge 3500000 ] && record PASS "Memory capacity: $(awk '/MemTotal/{printf \"%.1f GiB\", $2/1048576}' /proc/meminfo)" ||
+  record WARN "Memory below 4 GiB target; remediation: use c7i-flex.large or larger."
+case "${disk_pct:-0}" in ''|*[!0-9]*) record WARN "Disk usage could not be measured.";; *)
+  [ "$disk_pct" -lt 90 ] && record PASS "Persistent disk usage below 90%" || record FAIL "Persistent disk usage is ${disk_pct}%; remediation: free disk or increase storage."; ;;
+esac
+
+if command -v ss > /dev/null 2>&1; then
+  listeners=$(ss -ltnH 2>/dev/null || true)
+  bad=$(printf '%s\n' "$listeners" | grep -vE '^(127\.|\\[::1\\])' | sed -E 's/.*[:.]([0-9]+)$/\1/' | sort -un |
+        grep -vE '^((22|80|443|8883))$' || true)
+  [ -z "$bad" ] && record PASS "No unexpected public listeners" || record FAIL "Unexpected public listeners: $bad; remediation: bind loopback services and restrict firewall."
+else
+  record BLOCKED "Cannot verify public listeners: ss unavailable."
+fi
+
+printf 'SUMMARY PASS=0 FAIL=%d WARN=%d BLOCKED=%d\n' "$fail" "$warn" "$blocked"
+[ "$fail" -eq 0 ] && [ "$blocked" -eq 0 ]

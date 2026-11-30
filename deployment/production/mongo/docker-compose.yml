@@ -1,4 +1,8 @@
 # MongoDB of the production server: loopback only, authentication required.
+# Started by setup-server.sh, which exports the variables below from /etc/smart-museum/server.env:
+#   MONGO_DATA_DIR     data directory; must be on the dedicated data volume (EBS), not on the root disk
+#   MONGO_WT_CACHE_GB  WiredTiger cache size in GB (default 1)
+#   MONGO_MEM_LIMIT    container memory limit (default 1536m)
 name: smart-museum-prod-db
 services:
   mongo:
@@ -6,11 +10,22 @@ services:
     container_name: smart-museum-prod-mongo
     restart: unless-stopped
     env_file: ${SMART_MUSEUM_CONF:-/etc/smart-museum}/mongo.env
+    # Without a limit, MongoDB sizes its cache from the whole host RAM and competes with WildFly.
+    command: ["--wiredTigerCacheSizeGB", "${MONGO_WT_CACHE_GB:-1}"]
+    mem_limit: ${MONGO_MEM_LIMIT:-1536m}
     ports:
       - "127.0.0.1:27017:27017"
     volumes:
-      - mongo-data:/data/db
+      - ${MONGO_DATA_DIR:-/srv/smart-museum/mongo}:/data/db
       - ./create-app-user.js:/docker-entrypoint-initdb.d/create-app-user.js:ro
-volumes:
-  mongo-data:
-    name: smart-museum-prod-mongo-data
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

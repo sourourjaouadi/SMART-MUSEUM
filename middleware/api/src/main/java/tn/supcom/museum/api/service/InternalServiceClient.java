@@ -13,9 +13,12 @@ import tn.supcom.museum.iam.model.*;
 
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 @ApplicationScoped
 public class InternalServiceClient {
+    private static final Logger LOG = Logger.getLogger(InternalServiceClient.class.getName());
     public List<Device> devices(String status) {
         try (Client c = client()) {
             var target = c.target(base("CORE_SERVICE_URL")).path("internal/core/devices");
@@ -135,6 +138,8 @@ public class InternalServiceClient {
         try {
             InternalTls.fromEnvironment().ifPresent(builder::sslContext);
         } catch (IllegalStateException e) {
+            // The cause names the variable and the certificate path only (no secret); the client gets a generic 503.
+            LOG.log(Level.SEVERE, "Internal TLS trust is not configured correctly", e);
             throw new ApiException(503, "SERVICE_UNAVAILABLE", "Internal TLS trust is not configured correctly");
         }
         return builder.build();

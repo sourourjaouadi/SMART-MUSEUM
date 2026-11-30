@@ -30,6 +30,10 @@ mongo_app=$(random)
 # CORE and IAM are called over HTTPS on loopback with a certificate for localhost. The API trusts
 # only that certificate for these calls: INTERNAL_TLS_CA_CERT names its public PEM file.
 command -v keytool > /dev/null || die "keytool (Java 21) is required."
+# Left over by an interrupted run (prod.env, and so its keystore password, does not exist): kept aside.
+for leftover in "$CONF/tls/internal.p12" "$CONF/tls/internal.crt"; do
+  if [ -e "$leftover" ]; then mv -- "$leftover" "$leftover.incomplete-$(date +%Y%m%d-%H%M%S)"; fi
+done
 keytool -genkeypair -alias internal -keyalg EC -groupname secp256r1 -validity 825 \
   -dname "CN=localhost" -ext "SAN=dns:localhost,ip:127.0.0.1" -storetype PKCS12 \
   -keystore "$CONF/tls/internal.p12" -storepass:env KEYSTORE_PASSWORD > /dev/null 2>&1

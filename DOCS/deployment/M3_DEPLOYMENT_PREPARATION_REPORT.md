@@ -15,6 +15,20 @@ Smart Museum IoT — Production Deployment Readiness
 
 No AWS resource was created, no DNS record was changed, nothing was deployed, committed or pushed.
 
+> **Canonical M3 documents** (all other `M3_*-<timestamp>.md` / `*.previous-*.md` files in this
+> folder are untracked intermediate copies of earlier runs and are not authoritative):
+> this report (implementation, merged in PR #17, commit `c265b2b`),
+> [`M3_INDEPENDENT_AUDIT_REPORT.md`](M3_INDEPENDENT_AUDIT_REPORT.md) (audit) and
+> [`M3_REMEDIATION_REPORT.md`](M3_REMEDIATION_REPORT.md) (remediation; **supersedes this report**
+> on release provenance, `verify-release.sh` options, CI/CD gating, MongoDB storage and memory,
+> MQTT firewall rule, and validation evidence).
+>
+> Corrections (remediation sprint, 2026-11-30): section I.1 under-reported the PWA tests (Vitest
+> 14 Client and 45 Admin also ran and passed, from `build/m3-run/20261130-114947/build.log`); the
+> "preparation environment" results in D, F and I.2 left no logs in the repository and are
+> unverified claims, and its WildFly rehearsal used stub CORE/IAM WARs; the release manifest
+> described in F and G is replaced by manifest version 2 (`deployment/release_manifest.py`).
+
 ---
 
 ## A. Executive summary
@@ -380,8 +394,8 @@ package to the server and runs `sudo bash deployment/deploy-linux.sh <dir>` then
 |---|---|---|
 | Java compilation (CORE, IAM, API, contracts) | Passed | mvn clean verify, 3 WARs built (bash deployment/build-linux.sh) |
 | Java unit tests | Passed | 93 run, 0 failures, 0 errors, 0 skipped (CORE 55, IAM 16, API 22); includes the 26 new M3 tests |
-| Client PWA tests and build | Passed | npm ci; 46 Node + 0 Vitest tests passed; API-mode bundle with https://api.smartmuseum-iot.me/api; smart-museum-client.war |
-| Admin PWA tests and build | Passed | npm ci; 17 Node + 0 Vitest tests passed; API-mode bundle with https://api.smartmuseum-iot.me/api; smart-museum-admin.war |
+| Client PWA tests and build | Passed | npm ci; 46 Node + 14 Vitest tests passed (corrected, was "0 Vitest"); API-mode bundle with https://api.smartmuseum-iot.me/api; smart-museum-client.war |
+| Admin PWA tests and build | Passed | npm ci; 17 Node + 45 Vitest tests passed (corrected, was "0 Vitest"); API-mode bundle with https://api.smartmuseum-iot.me/api; smart-museum-admin.war |
 | Five WAR validation | Passed | build/release: smart-museum-core.war 4011 KB, smart-museum-iam.war 6275 KB, smart-museum.war 60 KB, smart-museum-client.war 96 KB, smart-museum-admin.war 93 KB; SHA256SUMS verified |
 | Release package check (verify-release.sh) | Passed | verify-release: OK, commit e0fba8a61e60102a2962a734d46502672d5ffde4, API https://api.smartmuseum-iot.me/api, built 2026-11-30T10:51:38Z |
 | Bash syntax | Passed | 12/12 scripts pass bash -n |
