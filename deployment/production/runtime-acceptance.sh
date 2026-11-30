@@ -130,13 +130,21 @@ app_roles_only_readwrite() {
   mongo_app_eval "print(JSON.stringify(d.runCommand({connectionStatus:1}).authInfo.authenticatedUserRoles))" \
     | grep -qxF "[{\"role\":\"readWrite\",\"db\":\"$JNOSQL_DOCUMENT_DATABASE\"}]"
 }
-app_can_list_databases() {
-  mongo_app_eval "print(db.adminCommand({listDatabases:1}).ok)" 2> /dev/null | grep -qx 1
+# MongoDB 7 answers listDatabases for any user, filtered to the databases it may use:
+# check that filtered list, and that the full list (authorizedDatabases:false) is refused.
+app_sees_only_own_database() {
+  mongo_app_eval "print(JSON.stringify(db.adminCommand({listDatabases:1, nameOnly:true}).databases.map(x => x.name)))" \
+    | grep -qxF "[\"$JNOSQL_DOCUMENT_DATABASE\"]"
+}
+app_can_list_all_databases() {
+  mongo_app_eval "print(db.adminCommand({listDatabases:1, nameOnly:true, authorizedDatabases:false}).ok)" 2> /dev/null \
+    | grep -qx 1
 }
 check mongo-unauth-refused "unauthenticated listCollections refused" unauthenticated_refused
 check mongo-app-auth "application user authenticates ($JNOSQL_MONGODB_AUTHENTICATION_MECHANISM)" app_authenticated
 check mongo-app-roles "application user has only readWrite on $JNOSQL_DOCUMENT_DATABASE" app_roles_only_readwrite
-check mongo-app-no-admin "application user cannot list databases" refused app_can_list_databases
+check mongo-app-db-visible "application user sees only $JNOSQL_DOCUMENT_DATABASE" app_sees_only_own_database
+check mongo-app-no-admin "application user cannot list every database" refused app_can_list_all_databases
 mongod_args=$(docker inspect -f '{{join .Args " "}}' "$container" 2> /dev/null || true)
 check mongo-cache-capped "mongod started with --wiredTigerCacheSizeGB ($mongod_args)" grep -q -- '--wiredTigerCacheSizeGB' <<< "$mongod_args"
 mem=$(docker inspect -f '{{.HostConfig.Memory}}' "$container")
