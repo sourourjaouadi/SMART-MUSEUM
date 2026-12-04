@@ -13,12 +13,33 @@
   <packaging>war</packaging>
   <name>Smart Museum API</name>
 
+  <properties>
+    <!-- AI assistant (LangChain4j) and MCP client: packaged in this WAR only. -->
+    <langchain4j.version>1.24.1</langchain4j.version>
+  </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>dev.langchain4j</groupId>
+        <artifactId>langchain4j-bom</artifactId>
+        <version>${langchain4j.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
   <dependencies>
     <dependency><groupId>tn.supcom.museum</groupId><artifactId>smart-museum-contracts</artifactId><version>${project.version}</version></dependency>
     <dependency>
       <groupId>jakarta.platform</groupId>
       <artifactId>jakarta.jakartaee-api</artifactId>
     </dependency>
+    <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j</artifactId></dependency>
+    <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-ollama</artifactId></dependency>
+    <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-open-ai</artifactId></dependency>
+    <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-mcp</artifactId></dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
