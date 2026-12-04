@@ -15,9 +15,24 @@ cp -p "$config" "$before"
 cp -p "$pristine" "$config"
 cli=$(mktemp)
 trap 'rm -f -- "${cli:?}"' EXIT
-sed -e "s/@CLIENT_HOST@/$CLIENT_HOST/" -e "s/@ADMIN_HOST@/$ADMIN_HOST/" -e "s/@API_HOST@/$API_HOST/" \
+sed -e "s/@CLIENT_HOST@/$CLIENT_HOST/g" -e "s/@ADMIN_HOST@/$ADMIN_HOST/g" -e "s/@API_HOST@/$API_HOST/g" \
   "$HERE/wildfly-production.cli.template" > "$cli"
-if ! "$WILDFLY_HOME/bin/jboss-cli.sh" --file="$cli" || ! grep -q '<server name="internal-server"' "$config"; then
+# WildFly serves HTTPS 443 itself. Until Let's Encrypt has issued the certificate (enable-https.sh),
+# it uses a temporary self-signed one, so the server can start. Never replaces an existing key store.
+public_ks="$CONF/tls/public.p12"
+if [ ! -s "$public_ks" ]; then
+  command -v keytool > /dev/null || die "keytool (Java 21) is required."
+  [ -n "${TLS_KEYSTORE_PASSWORD:-}" ] || die "TLS_KEYSTORE_PASSWORD is missing from $CONF/prod.env."
+  ( umask 077
+    keytool -genkeypair -alias public -keyalg EC -groupname secp256r1 -validity 30 -dname "CN=$API_HOST" \
+      -ext "SAN=dns:$CLIENT_HOST,dns:$ADMIN_HOST,dns:$API_HOST" -storetype PKCS12 -keystore "$public_ks" \
+      -storepass:env TLS_KEYSTORE_PASSWORD > /dev/null 2>&1 ) || die "The temporary public certificate could not be created."
+  chown smartmuseum:smartmuseum "$public_ks" 2> /dev/null || true
+  echo "Temporary self-signed certificate in $public_ks (run enable-https.sh for Let's Encrypt)."
+fi
+mkdir -p /var/www/letsencrypt/.well-known/acme-challenge
+chmod 755 /var/www/letsencrypt /var/www/letsencrypt/.well-known /var/www/letsencrypt/.well-known/acme-challenge
+if ! "$WILDFLY_HOME/bin/jboss-cli.sh" --file="$cli" || ! grep -q '<server name="internal-server"' "$config" || ! grep -q 'museumPublicSSC' "$config"; then
   cp -p "$before" "$config"
   die "WildFly CLI failed; the previous standalone.xml was restored."
 fi
@@ -29,4 +44,4 @@ conf="$WILDFLY_HOME/bin/standalone.conf"
 if grep -q "smart-museum truststore" "$conf"; then
   die "$conf still sets the old JVM-wide smart-museum truststore; remove those two lines."
 fi
-echo "WildFly configured: proxy listener 127.0.0.1:8180, CORE/IAM on https://localhost:8443 only."
+echo "WildFly configured: public HTTP 80 / HTTPS 443, health listener 127.0.0.1:8180, CORE/IAM on https://localhost:8443 only."

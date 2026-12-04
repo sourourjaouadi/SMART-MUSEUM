@@ -55,9 +55,9 @@ grep -q 'PASS' "$READY" && grep -q 'FAIL' "$READY" && grep -q 'WARN' "$READY" &&
   grep -q 'BLOCKED' "$READY" &&
   grep -q 'never repairs or restarts' "$READY" &&
   pass_test "readiness: status contract and read-only declaration" || fail_test "readiness contract"
-grep -q 'nginx -t' "$READY" && grep -q 'ufw status' "$READY" &&
+grep -q 'Nginx is active' "$READY" && grep -q "sport = :443" "$READY" && grep -q 'ufw status' "$READY" &&
   grep -q 'systemctl is-active --quiet smart-museum-wildfly' "$READY" &&
-  pass_test "readiness: Nginx, firewall and WildFly checks present" || fail_test "readiness service checks"
+  pass_test "readiness: WildFly edge (no reverse proxy), firewall and WildFly checks present" || fail_test "readiness service checks"
 
 for script in "$BOOT" "$READY"; do
   bash -n "$script" && pass_test "shell syntax: $(basename "$script")" ||

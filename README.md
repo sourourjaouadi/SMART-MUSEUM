@@ -102,7 +102,7 @@ Notes on the diagram:
 | Admin PWA | https://admin.smartmuseum-iot.me |
 | Public API | https://api.smartmuseum-iot.me/api (health: `/api/health`) |
 
-One AWS EC2 instance (eu-north-1, Ubuntu 24.04, Elastic IP 13.50.54.130) runs Nginx, WildFly 42 with the five WARs, and MongoDB 7 on a dedicated encrypted data volume. DNS is at Namecheap; the certificate comes from Let's Encrypt and renews automatically. Only ports 22 (SSH, restricted to administrator addresses), 80 (redirect) and 443 are public. Details, commands and evidence: [`deployment/production/README.md`](deployment/production/README.md) and [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md).
+One AWS EC2 instance (eu-north-1, Ubuntu 24.04, Elastic IP 13.50.54.130) runs WildFly 42, which serves HTTPS on 443 itself (no reverse proxy) and hosts the five WARs, and MongoDB 7 on a dedicated encrypted data volume. DNS is at Namecheap; the certificate comes from Let's Encrypt, is installed into WildFly by a certbot hook and renews automatically without restart. Only ports 22 (SSH, restricted to administrator addresses), 80 (redirect) and 443 are public. Details, commands and evidence: [`deployment/production/README.md`](deployment/production/README.md) and [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md).
 
 ```mermaid
 flowchart LR
@@ -113,16 +113,14 @@ flowchart LR
         NODERED["Node-RED"]
     end
     subgraph VM["AWS EC2 instance"]
-        NGINX["Nginx<br/>HTTPS, Let's Encrypt"]
-        WILDFLY["WildFly 42<br/>API, CORE, IAM, Client, Admin WARs"]
+        WILDFLY["WildFly 42<br/>HTTPS 443 / HTTP 80 (Let's Encrypt)<br/>API, CORE, IAM, Client, Admin WARs"]
         DB[("MongoDB 7<br/>encrypted data volume")]
     end
 
-    BROWSER <-->|"HTTPS 443"| NGINX
-    NGINX <-->|"HTTP on loopback"| WILDFLY
+    BROWSER <-->|"HTTPS 443"| WILDFLY
     GATEWAY -->|"MQTT"| BROKER
     BROKER --> NODERED
-    NODERED -->|"HTTPS POST /api/ingest/measurements<br/>+ X-Service-Token"| NGINX
+    NODERED -->|"HTTPS POST /api/ingest/measurements<br/>+ X-Service-Token"| WILDFLY
     WILDFLY <-->|"loopback only"| DB
 ```
 
@@ -148,7 +146,7 @@ Today the broker and Node-RED run next to the gateway (the repository's `docker-
 | Frontend | React 19, Vite 7, Vitest, Node.js test runner | Client and admin PWAs |
 | Local HTTPS | mkcert, OpenSSL (PKCS#12 keystore) | Locally trusted development certificate |
 | API contract | OpenAPI 3 (`contracts/openapi.yaml`), Postman | Document and test the API |
-| Production hosting | AWS EC2, Nginx, Let's Encrypt (Certbot), Namecheap DNS | Public HTTPS deployment |
+| Production hosting | AWS EC2, WildFly as the HTTPS edge, Let's Encrypt (Certbot), Namecheap DNS | Public HTTPS deployment |
 | CI | GitHub Actions (`ci.yml`, plus `middleware-ci.yml` and `frontend-ci.yml`) | Tests of every component and the release package of the five WARs |
 | CD | GitHub Actions (`deploy.yml`, manual) and `deployment/deploy-linux.sh` | Verified deployment with health checks and rollback |
 
@@ -279,7 +277,7 @@ SMART-MUSEUM/
 |-- pwa-client/                 CLIENT React/Vite app and its static WAR (deployment/)
 |-- pwa-admin/                  ADMIN React/Vite app and its static WAR (deployment/)
 |-- deployment/                 WildFly build, HTTPS, deployment, rollback and acceptance scripts
-|   `-- production/             production server: setup, Nginx/HTTPS, deployment, backup, acceptance
+|   `-- production/             production server: setup, WildFly HTTPS edge, deployment, backup, acceptance
 |-- contracts/openapi.yaml      public API contract
 |-- postman/                    Postman collection
 |-- DOCS/                       architecture, handoffs, diagrams and reports
@@ -516,7 +514,7 @@ A healthy middleware does not prove that the physical IoT chain works: the gatew
 - Alerts and notifications to museum staff when a threshold is exceeded.
 - Real-time updates to the PWAs (WebSocket).
 - AI-assisted analysis of measurements (planned in sprint S5).
-- Cloud deployment behind Nginx with HTTPS and MQTT over TLS.
+- MQTT over TLS on the cloud server (the HTTPS deployment is live).
 
 These items are planned and are not implemented functionality.
 

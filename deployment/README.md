@@ -4,9 +4,9 @@ This local topology deploys each Vite production bundle as an independent
 static WAR on a separate Undertow host. The modular Java backend consists of
 `smart-museum-core.war`, `smart-museum-iam.war`, and the public
 `middleware/api/target/smart-museum.war`. This guide covers the local M1 PWA
-hosting and M2 three-service middleware deployment. The cloud architecture
-elsewhere in the project remains a separate production target that documents
-Nginx as the public TLS reverse proxy.
+hosting and M2 three-service middleware deployment. In production (Linux,
+`deployment/production/`), WildFly is also the public HTTPS edge: it serves 80/443
+itself with a Let's Encrypt certificate, without a reverse proxy.
 
 ## Host and context mapping
 

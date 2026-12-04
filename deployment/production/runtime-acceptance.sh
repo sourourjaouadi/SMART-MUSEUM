@@ -10,7 +10,9 @@
 # Covers: Java 21 and bounded memory of the WildFly process; listener bindings (8180, 8443, 9990,
 # 27017 on loopback; only 22/80/443 [+8883 if ENABLE_MQTT=1] public); internal TLS (trusted with
 # internal.crt, refused without it, host name checked, TLS 1.2+, SAN, expiry); CORE/IAM not reachable
-# through the public listener; API -> CORE/IAM -> authenticated MongoDB (health endpoints of the real
+# through the public listener; WildFly as the public edge (owns 80/443, trusted Let's Encrypt
+# certificate, HTTP->HTTPS redirect, forged X-Forwarded-Proto ignored, HSTS/CSP, unknown hosts and
+# the welcome page refused, Nginx off); API -> CORE/IAM -> authenticated MongoDB (health endpoints of the real
 # WARs); MongoDB refuses unauthenticated access, accepts the application user with SCRAM-SHA-256
 # and only readWrite on its database; MongoDB cache and memory limits and data on the dedicated
 # volume; secret file permissions; deployed WARs equal to the recorded release.
@@ -114,6 +116,46 @@ check client-served "Client PWA index on $CLIENT_HOST" proxied "$CLIENT_HOST" /
 check admin-served "Admin PWA index on $ADMIN_HOST" proxied "$ADMIN_HOST" /
 check ingest-needs-token "POST /api/ingest/measurements without token -> 401" sh -c \
   "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'Host: $API_HOST' -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8180/api/ingest/measurements)\" = 401 ]"
+
+# ---- Public edge: WildFly serves 80/443 itself (no reverse proxy) ------------------------------------
+pub() { curl -sS -m 10 --resolve "$1:443:127.0.0.1" "${@:3}" "https://$1$2"; }
+edge_owner_is_java() { ss -ltnpH 'sport = :443' | grep -q '"java"' && ss -ltnpH 'sport = :80' | grep -q '"java"'; }
+edge_cert_trusted() {
+  local h
+  for h in "$CLIENT_HOST" "$ADMIN_HOST" "$API_HOST"; do
+    openssl s_client -connect 127.0.0.1:443 -servername "$h" -verify_hostname "$h" < /dev/null 2>&1 \
+      | grep -q 'Verify return code: 0 (ok)' || return 1
+  done
+}
+edge_redirects() {
+  local out
+  out=$(curl -s -o /dev/null -m 10 -w '%{http_code} %{redirect_url}' --resolve "$API_HOST:80:127.0.0.1" "http://$API_HOST/api/health")
+  [[ "$out" =~ ^30[1278]\ https://$API_HOST/api/health$ ]]
+}
+edge_headers() {
+  local h
+  h=$(pub "$CLIENT_HOST" / -o /dev/null -D -)
+  grep -qi '^strict-transport-security: max-age=' <<< "$h" && grep -qi '^content-security-policy: ' <<< "$h" \
+    && grep -qi '^x-content-type-options: nosniff' <<< "$h"
+}
+edge_status() { [ "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "${@:2}")" = "$1" ]; }
+edge_xff_ignored() { # a forged X-Forwarded-Proto on port 80 must not avoid the redirect
+  local code
+  code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' -H 'X-Forwarded-Proto: https' --resolve "$API_HOST:80:127.0.0.1" "http://$API_HOST/api/health")
+  [[ "$code" =~ ^30[1278]$ ]]
+}
+check edge-owner "WildFly (java) owns ports 80 and 443" edge_owner_is_java
+check edge-cert "Let's Encrypt certificate on 443 trusted for the three names" edge_cert_trusted
+check edge-cert-expiry "public certificate valid for 14+ days" sh -c "openssl s_client -connect 127.0.0.1:443 -servername '$API_HOST' < /dev/null 2> /dev/null | openssl x509 -noout -checkend 1209600"
+check edge-tls11-refused "TLS 1.1 refused on 443" refused sh -c "openssl s_client -connect 127.0.0.1:443 -servername '$API_HOST' -tls1_1 < /dev/null 2>&1 | grep -q 'Cipher is [A-Z]'"
+check edge-redirect "HTTP 80 redirects to HTTPS" edge_redirects
+check edge-forwarded-ignored "forged X-Forwarded-Proto on port 80 is ignored" edge_xff_ignored
+check edge-headers "HSTS, CSP and nosniff on the Client host" edge_headers
+check edge-api-health "https://$API_HOST/api/health mongo UP" sh -c "curl -fsS -m 10 --resolve '$API_HOST:443:127.0.0.1' 'https://$API_HOST/api/health' | grep -q '\"mongo\":\"UP\"'"
+check edge-core-hidden "/core/health is 404 on the public API host" edge_status 404 --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/core/health"
+check edge-unknown-host "unknown host names get 404" edge_status 404 -H 'Host: unknown.invalid' http://127.0.0.1/
+check edge-no-welcome "no WildFly welcome page or http-invoker by IP" edge_status 404 http://127.0.0.1/wildfly-services
+check edge-nginx-off "Nginx is not serving (stopped or absent)" refused systemctl is-active --quiet nginx
 
 # ---- MongoDB authentication, configuration and storage ------------------------------------------
 check mongo-config "prod.env: user smartmuseum, source/database smart_museum_prod, SCRAM-SHA-256" sh -c \

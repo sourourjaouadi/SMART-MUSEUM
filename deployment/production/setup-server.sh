@@ -23,7 +23,7 @@ if [ "${SMART_MUSEUM_TEST:-0}" != 1 ]; then
   command -v apt-get > /dev/null || die "apt-get is required."
 fi
 apt-get update -q
-apt-get install -yq openjdk-21-jre-headless nginx certbot curl unzip openssl procps ufw docker.io docker-compose-v2
+apt-get install -yq openjdk-21-jre-headless certbot curl unzip openssl procps ufw docker.io docker-compose-v2
 
 # Java 21 is required: WildFly and keytool (create-secrets.sh) run from this JDK, even if another
 # Java is installed later and becomes the system default.
