@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import AlertsPlaceholder from '../components/AlertsPlaceholder.jsx';
+import AssistantPanel from '../components/AssistantPanel.jsx';
 import FreshnessIndicator from '../components/FreshnessIndicator.jsx';
 import HistoricalMeasurements from '../components/HistoricalMeasurements.jsx';
 import MeasurementCard from '../components/MeasurementCard.jsx';
@@ -380,6 +381,8 @@ export default function ConservationDashboard({
             devices={liveState.devices}
             mode={dataMode}
           />
+
+          <AssistantPanel mode={dataMode} />
 
           <footer className="site-footer">
             <a href="#overview">Smart Museum</a>

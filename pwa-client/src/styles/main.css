@@ -1098,6 +1098,134 @@ input:focus-visible {
   scroll-margin-top: 20px;
 }
 
+/* Conservation assistant: same panel style as Alerts and History. */
+.assistant-panel {
+  margin-top: 16px;
+  padding: 18px 19px;
+  scroll-margin-top: 20px;
+}
+
+.assistant-panel__tag {
+  padding: 5px 8px;
+  border-radius: 20px;
+  background: #f0f3ef;
+  color: #607367;
+  font-size: 9px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.assistant-panel__notice {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f7f0e5;
+  color: #91662e;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.assistant-panel__history {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.assistant-message {
+  padding: 10px 12px;
+  border: 1px solid #ecece6;
+  border-radius: 9px;
+  color: #36443d;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.assistant-message p {
+  margin: 0;
+}
+
+.assistant-message--user {
+  background: #f0f3ef;
+}
+
+.assistant-message__section h3 {
+  margin: 6px 0 2px;
+  color: #46534c;
+  font-size: 11px;
+}
+
+.assistant-message__section ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.assistant-message__meta {
+  margin-top: 8px !important;
+  color: #7d8780;
+  font-size: 10px;
+}
+
+.assistant-panel__status,
+.assistant-panel__error {
+  margin: 10px 0 0;
+  font-size: 11px;
+}
+
+.assistant-panel__error {
+  color: #a23b3b;
+  font-weight: 600;
+}
+
+.assistant-panel__form {
+  display: grid;
+  gap: 6px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #ecece6;
+}
+
+.assistant-panel__form label {
+  color: #8a938c;
+  font-size: 9px;
+}
+
+.assistant-panel__form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #e7e7e0;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 11px;
+  resize: vertical;
+}
+
+.assistant-panel__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #8a938c;
+  font-size: 9px;
+}
+
+.assistant-panel__actions button {
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #36443d;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.assistant-panel__actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .history-panel__mode {
   padding: 5px 8px;
   border-radius: 20px;
@@ -1556,7 +1684,8 @@ input:focus-visible {
 
   .zone-details,
   .alerts-panel,
-  .history-panel {
+  .history-panel,
+  .assistant-panel {
     padding: 15px;
   }
 
