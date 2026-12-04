@@ -1,0 +1,189 @@
+# Assistant IA et serveur MCP
+
+Smart Museum propose un **assistant de conservation préventive** : un utilisateur pose une question en
+français (« Comment est le climat en salle-01 et faut-il s'inquiéter ? ») et reçoit les mesures
+observées puis des recommandations sourcées. L'assistant n'accède aux données **que par un serveur
+MCP** (Model Context Protocol) intégré au WAR `api`, toujours au nom de l'utilisateur connecté.
+
+C'est une aide à la décision : tous les outils sont en lecture seule et l'assistant ne déclenche
+aucune action. Il ne remplace pas le conservateur.
+
+## 1. Architecture
+
+```mermaid
+flowchart LR
+    PWA["PWA client<br/>AssistantPanel"] -->|"POST /api/ai/chat + JWT"| CHAT["AiChatResource<br/>AiChatService (LangChain4j)"]
+    CHAT -->|"chat"| LLM["Modèle Llama distant<br/>Ollama ou API compatible OpenAI"]
+    CHAT -->|"client MCP LangChain4j<br/>Streamable HTTP + JWT de l'utilisateur"| MCP["POST /api/mcp<br/>McpResource (@UserAuthenticated)"]
+    INSPECTOR["MCP Inspector / Claude Desktop<br/>+ JWT"] -->|"JSON-RPC 2.0"| MCP
+    MCP --> TOOLS["McpToolRegistry → MuseumTools<br/>requireZone sur chaque appel"]
+    TOOLS -->|"InternalServiceClient"| CORE["CORE (mesures, zones, appareils)"]
+    TOOLS --> RAG["GuidanceIndex<br/>3 guides de l'équipe"]
+```
+
+**Principe :** le JWT de l'utilisateur est transmis au serveur MCP, qui le revalide avec le filtre
+existant (`UserAuthenticationFilter`). Chaque outil applique `ApiAuthorizationService.requireZone`.
+Le périmètre ne dépend donc jamais de ce que demande le modèle, et le même serveur fonctionne pour
+n'importe quel client MCP muni d'un JWT.
+
+| Fichier (module `middleware/api`) | Rôle |
+|---|---|
+| `mcp/McpResource` | `POST /api/mcp` : JWT, contrôle `Origin`, taille maximale 64 Kio ; `GET` et `DELETE` → 405 |
+| `mcp/McpServer` | JSON-RPC 2.0, deux générations du protocole, codes d'erreur, piste d'audit |
+| `mcp/McpToolRegistry` | Déclaration des outils, schémas JSON, validation des arguments |
+| `mcp/MuseumTools` | Implémentation en lecture seule, liée à l'utilisateur de la requête |
+| `ai/AiChatResource`, `ai/AiChatService` | `POST /api/ai/chat`, modèle, client MCP, mémoire, modes |
+| `ai/GuidanceIndex`, `resources/guides/*.md` | RAG sur les guides approuvés |
+| `ai/AiConfig` | Variables d'environnement (la clé n'est jamais journalisée) |
+
+## 2. Serveur MCP
+
+- **Transport** : « Streamable HTTP » avec des réponses `application/json` simples (pas de flux SSE).
+- **Révisions servies** :
+
+  | Révision | Fonctionnement |
+  |---|---|
+  | **2026-07-28** (stable courante) | Sans état. Chaque requête porte `params._meta["io.modelcontextprotocol/protocolVersion"]` et les en-têtes `MCP-Protocol-Version`, `Mcp-Method` (et `Mcp-Name` pour `tools/call`), qui doivent concorder : sinon 400 et `-32020`. `server/discover` annonce les versions et les capacités. |
+  | 2025-11-25, 2025-06-18 et 2025-03-26 | Poignée de main `initialize` puis `notifications/initialized` (202). Un en-tête `Mcp-Session-Id` est renvoyé ; il est seulement informatif, car chaque requête est authentifiée par le JWT. |
+
+  Une version non supportée donne HTTP 400 et l'erreur `-32022`, avec `data.supported` et `data.requested`.
+- **Méthodes** : `initialize`, `notifications/*` (202 sans corps), `server/discover`, `ping`, `tools/list`, `tools/call`.
+- **Erreurs JSON-RPC** :
+
+  | Code | Cas |
+  |---|---|
+  | `-32700` | JSON invalide |
+  | `-32600` | Requête invalide (pas de `jsonrpc: "2.0"`, lot, `Origin` refusée, taille) |
+  | `-32601` | Méthode inconnue |
+  | `-32602` | Outil inconnu ou arguments invalides (liste des erreurs dans `data.errors`) |
+
+  Un refus d'autorisation ou une erreur métier dans un outil n'est pas une erreur JSON-RPC : c'est un
+  résultat `isError: true` avec un message clair, sans trace Java.
+- **Sécurité** :
+  - le JWT est obligatoire (401 sinon) ;
+  - l'en-tête `Origin` est vérifié s'il est présent (`MCP_ALLOWED_ORIGINS`, sinon `CORS_ALLOWED_ORIGINS`), contre le DNS rebinding : 403 sinon ;
+  - le corps est limité à 64 Kio ;
+  - les résultats sont plafonnés (50 éléments, 16 000 caractères).
+- **Audit** : une ligne `java.util.logging` par appel d'outil (logger `tn.supcom.museum.api.mcp.audit`).
+  Exemple :
+  `MCP tool call user=… role=CLIENT tool=getLatestMeasurements args={zoneId=salle-02} outcome=DENIED`.
+  Les arguments sont tronqués et débarrassés des caractères de contrôle. Les valeurs possibles de
+  `outcome` sont `OK`, `DENIED`, `NOT_FOUND`, `INVALID`, `UNAVAILABLE` et `ERROR`.
+
+## 3. Outils (tous en lecture seule)
+
+| Outil | Arguments | Résultat |
+|---|---|---|
+| `listMyZones` | aucun | Zones autorisées (ADMIN : toutes), avec nom et coordonnées |
+| `getLatestMeasurements` | `zoneId` | Dernières mesures avec unité, horodatage et fraîcheur (récent ≤ 15 min, ancien, indisponible) |
+| `getHistoricalMeasurements` | `deviceId`, `property`, `from`, `to` (ISO 8601), `limit` ≤ 500 | Résumé : nombre de points, min, max, moyenne, dernière valeur, au lieu de tous les points |
+| `getDeviceStatus` | `zoneId` facultatif | Appareils des zones autorisées : statut, dernier contact, fraîcheur |
+| `searchApprovedGuidance` | `query`, `topK` ≤ 5 | Extraits des guides, avec le titre de la source |
+
+Une zone non autorisée renvoie `isError: true` et le message « Accès à cette zone non autorisé. ».
+`getActiveAlerts` **n'est pas enregistré** : aucun module d'alertes n'existe encore dans CORE et
+`InternalServiceClient` (TODO dans `McpToolRegistry`).
+
+## 4. Guides et RAG
+
+Les trois fiches de `middleware/api/src/main/resources/guides/` ont été **rédigées par l'équipe avec
+ses propres mots**, et leur source est citée en tête de chaque fichier. Aucun texte protégé n'est copié.
+
+| Fiche | Sources résumées |
+|---|---|
+| Température et humidité relative | Classes de contrôle ASHRAE, ICC « Les agents de détérioration » |
+| Lumière et ultraviolets | ICC |
+| Poussières, polluants et vibrations | ICC |
+
+Les fiches sont découpées en paragraphes au premier usage. Avec `AI_EMBEDDING_MODEL`, les embeddings
+sont calculés par le même fournisseur que le modèle et stockés dans un `InMemoryEmbeddingStore`. En
+mode mock, sans modèle d'embedding ou en cas d'erreur, la recherche passe à un **score par mots-clés**
+(insensible aux accents) et fonctionne donc toujours.
+
+## 5. Assistant (`POST /api/ai/chat`)
+
+Requête : `{"message": "...", "conversationId": "..."}`, avec un message de 1 à 1000 caractères et un
+`conversationId` facultatif. Réponse :
+
+```json
+{ "answer": "Mesures observées\n...\nRecommandations\n...", "toolsUsed": ["getLatestMeasurements"],
+  "sources": ["Guide température et humidité relative"], "mode": "ollama", "conversationId": "..." }
+```
+
+| `AI_MODE` | Fonctionnement |
+|---|---|
+| `mock` (défaut) | Aucun modèle. Appelle réellement `listMyZones`, `getLatestMeasurements` et `searchApprovedGuidance` par le protocole MCP, en mémoire, puis formate une réponse fixe. Fonctionne sans Internet : tests, CI et plan B de la démo. Une salle citée dans la question et non autorisée produit un refus expliqué. |
+| `ollama` | `OllamaChatModel` (`AI_BASE_URL`, `AI_MODEL`), par exemple Llama 3 sur une machine avec GPU |
+| `openai` | `OpenAiChatModel` vers une API compatible OpenAI qui sert un Llama hébergé (`AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`) |
+
+- **Outils** : en modes `ollama` et `openai`, ils viennent du **client MCP de LangChain4j** (`StreamableHttpMcpTransport`) vers `MCP_SERVER_URL`, avec `Authorization: Bearer <JWT de l'utilisateur>`.
+- **Mémoire** : les 10 derniers messages par utilisateur et par `conversationId`, en mémoire, avec une expiration après 30 minutes d'inactivité.
+- **Délais** : 30 s pour le modèle, 20 s pour chaque appel MCP. Si le modèle est indisponible ou mal configuré, la réponse est **503** avec `{"error":"AI_UNAVAILABLE", ...}`.
+- **Prompt système** : en français. Il impose les sections « Mesures observées » et « Recommandations », l'usage exclusif des outils, l'indication des données anciennes et l'absence d'action.
+
+Le serveur de production (2 vCPU, 3,7 Go) ne peut pas exécuter Llama : le modèle est toujours appelé à distance.
+
+**Dépendances** : LangChain4j 1.24.1 (`langchain4j`, `-ollama`, `-open-ai`, `-mcp` 1.24.1-beta34)
+est déclaré uniquement dans `middleware/api/pom.xml` et empaqueté dans le WAR, qui passe à 9 Mo.
+`WEB-INF/jboss-deployment-structure.xml` exclut les modules Jackson de WildFly, car le WAR embarque
+Jackson 2.23. Les ressources JAX-RS continuent d'utiliser JSON-B.
+
+## 6. Configuration
+
+Les variables sont lues par WildFly, donc dans `/etc/smart-museum/prod.env` en production (root, 600),
+ou dans `middleware/config/dev.env` en DEV :
+
+```properties
+AI_MODE=mock                 # mock | ollama | openai
+AI_BASE_URL=                 # e.g. http://<gpu-host>:11434 (ollama) or https://<provider>/v1 (openai)
+AI_MODEL=                    # e.g. llama3.2 or llama-3.3-70b-instruct
+AI_API_KEY=                  # secret, openai mode only; never in Git, never logged
+AI_EMBEDDING_MODEL=          # optional, e.g. nomic-embed-text
+MCP_SERVER_URL=https://api.smartmuseum-iot.me/api/mcp
+MCP_ALLOWED_ORIGINS=         # default: CORS_ALLOWED_ORIGINS
+```
+
+Au démarrage, une ligne de journal décrit la configuration sans le secret (`apiKey=set` ou `unset`).
+Une configuration incomplète donne un avertissement, puis des réponses 503.
+
+## 7. Tester le serveur MCP avec MCP Inspector
+
+1. Obtenir un JWT : `POST /api/auth/login`, champ `accessToken`.
+2. Lancer l'Inspector : `npx @modelcontextprotocol/inspector`.
+3. Choisir le transport **Streamable HTTP** et l'URL `https://api.smartmuseum-iot.me/api/mcp`, puis ajouter l'en-tête `Authorization: Bearer <JWT>`.
+4. **Connect**, puis **List Tools** : les cinq outils apparaissent avec leurs schémas.
+5. Appeler `getLatestMeasurements` avec `{"zoneId":"salle-01"}`. Avec le JWT d'un CLIENT limité à une autre salle, le résultat est `isError: true`.
+
+Si l'Inspector appelle le serveur directement depuis le navigateur, ajoutez son origine à
+`MCP_ALLOWED_ORIGINS` (par exemple `http://localhost:6274`). Par son proxy, aucune origine n'est envoyée.
+
+Claude Desktop ou tout autre client MCP « Streamable HTTP » se configure de la même façon : URL et
+en-tête `Authorization`.
+
+## 8. Démonstration
+
+1. Connexion d'un CLIENT, puis question « Comment est le climat en salle-01 et faut-il s'inquiéter ? » : la réponse donne les mesures, puis une recommandation avec sa source.
+2. Le même CLIENT pose une question sur une salle non autorisée : refus expliqué. Le journal d'audit montre `outcome=DENIED`.
+3. Dans MCP Inspector : `tools/list` puis `tools/call`, pour montrer que les outils suivent un standard ouvert, utilisable par n'importe quel client MCP.
+4. Plan B : `AI_MODE=mock` (dans `prod.env`, puis `systemctl restart smart-museum-wildfly`) si le modèle ne répond pas.
+
+## 9. Tests
+
+Tests JUnit du module `api` (sans réseau, à part 127.0.0.1) :
+
+| Classe | Ce qu'elle vérifie |
+|---|---|
+| `McpServerTest` | `initialize`, `tools/list` et schémas ; zone autorisée ou refusée (EF-12) avec l'audit ; erreurs `-32700`, `-32600`, `-32601`, `-32602` ; révision 2026-07-28 (`server/discover`, en-têtes, `-32020`, `-32022`) |
+| `AiMcpSecurityBindingTest` | `/api/mcp` et `/api/ai/chat` liés au filtre JWT (401 sans jeton) ; aucun outil d'écriture |
+| `AiChatServiceTest` | Mode mock (sections, `toolsUsed`, sources, refus d'une autre salle) ; validations ; 503 ; **aucune valeur de `AI_API_KEY` dans les journaux** |
+| `GuidanceIndexTest` | « humidité relative » renvoie la fiche température et humidité (EF-11) ; repli par mots-clés |
+| `McpLangChain4jInteropTest` | Le **vrai client MCP LangChain4j** contre notre serveur en HTTP local (négociation, `tools/list`, `tools/call`, refus), puis la chaîne complète de l'assistant avec un modèle factice qui appelle des outils |
+
+PWA : Vitest (`assistant-panel.component.test.jsx`) et Node (`services/assistant.test.js`).
+
+## 10. Limites
+
+- Pas d'outil d'alertes tant que le module d'alertes n'existe pas.
+- La mémoire des conversations est en RAM, et donc perdue au redémarrage. Elle est propre à chaque instance WildFly.
+- La qualité des réponses en modes `ollama` et `openai` dépend du modèle choisi. Le modèle doit savoir appeler des outils (« tool calling »).
+- Le démarrage réel du WAR sur WildFly 42 avec LangChain4j se vérifie sur le serveur : le build et les tests locaux ne lancent pas WildFly.

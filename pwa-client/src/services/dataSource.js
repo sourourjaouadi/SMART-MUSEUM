@@ -1,4 +1,5 @@
 import {
+  askAssistant as askApiAssistant,
   getDevices as getApiDevices,
   getLatestMeasurements as getApiLatestMeasurements,
   getMeasurements as getApiMeasurements,
@@ -142,4 +143,34 @@ export async function getMeasurementHistory(
     })
     .sort((left, right) => Date.parse(left.observedAt) - Date.parse(right.observedAt))
     .slice(0, parsedLimit);
+}
+
+/** Fixed answer of the demo mode: same shape as POST /api/ai/chat, no network. */
+export const MOCK_ASSISTANT_ANSWER = Object.freeze({
+  answer: [
+    'Mesures observées',
+    '- Zone salle-01, capteur bme280-01 : température 21.4 °C, humidité relative 48 % (données de démonstration).',
+    '',
+    'Recommandations',
+    "- Garder une humidité relative stable, proche de 50 %, et éviter les variations rapides (Source : Guide température et humidité relative).",
+    '',
+    'Mode démonstration : réponse fixe, sans modèle de langage.',
+  ].join('\n'),
+  toolsUsed: ['listMyZones', 'getLatestMeasurements', 'searchApprovedGuidance'],
+  sources: ['Guide température et humidité relative'],
+  mode: 'mock',
+});
+
+/** Asks the conservation assistant: fixed answer in demo mode, POST /api/ai/chat in API mode. */
+export async function askAssistant(message, { mode = DEFAULT_DATA_MODE, conversationId, signal } = {}) {
+  if (typeof message !== 'string' || message.trim() === '') {
+    throw new TypeError('The question must not be empty.');
+  }
+  if (mode === DATA_MODES.MOCK) {
+    return { ...MOCK_ASSISTANT_ANSWER, conversationId: conversationId ?? 'demo-conversation' };
+  }
+  if (mode !== DATA_MODES.API) {
+    throw new TypeError(`Unsupported data mode: ${mode}`);
+  }
+  return askApiAssistant(message, conversationId, { signal });
 }
