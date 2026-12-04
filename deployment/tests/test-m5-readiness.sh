@@ -144,7 +144,7 @@ test_summary_pass_count() {
   # Build a controlled environment: arch PASS (x86_64), tools PASS (stubs),
   # memory PASS (3.8 GiB), listeners PASS (no ss stub = empty output).
   mkdir -p "$WORK/home"
-  for t in apt-get curl openssl java systemctl ss docker findmnt ufw nginx certbot swapon df; do
+  for t in apt-get curl openssl java systemctl ss docker findmnt ufw certbot swapon df; do
     printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$t"
     chmod +x "$WORK/bin/$t"
   done
@@ -155,9 +155,7 @@ test_summary_pass_count() {
   printf '#!/bin/sh\ndocker compose version\nexit 0\n' > "$WORK/bin/docker-compose"; chmod +x "$WORK/bin/docker-compose"
   # ufw active
   printf '#!/bin/sh\necho "Status: active"\nexit 0\n' > "$WORK/bin/ufw"; chmod +x "$WORK/bin/ufw"
-  # nginx -t valid
-  printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/nginx"; chmod +x "$WORK/bin/nginx"
-  # systemctl inactive (wildfly, nginx)
+  # systemctl inactive (wildfly; no reverse proxy)
   printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/systemctl"; chmod +x "$WORK/bin/systemctl"
   # swap inactive
   printf '#!/bin/sh\nexit 1\n' > "$WORK/bin/swapon"; chmod +x "$WORK/bin/swapon"
@@ -172,7 +170,7 @@ test_summary_pass_count() {
   # prod.env missing -> BLOCKED
   # data dir missing -> FAIL
   # WildFly inactive -> BLOCKED
-  # Nginx inactive -> WARN
+  # No reverse proxy active -> PASS; WildFly not on 443 -> WARN
   # TLS cert missing -> WARN
   # UFW active -> PASS
   # Swap inactive -> WARN

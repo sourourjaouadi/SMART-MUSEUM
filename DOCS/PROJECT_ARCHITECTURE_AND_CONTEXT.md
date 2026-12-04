@@ -248,14 +248,14 @@ Errors use `{"error":"...","message":"..."}`: `401` means no or invalid credenti
 | MongoDB | sandbox `museum_m2_sandbox` on `127.0.0.1:27018` (`middleware/docker-compose.m2-sandbox.yml`) |
 | Configuration | `middleware/config/dev.env` (ignored by Git), `initialize-dev-environment.ps1`, `start-wildfly.ps1 -Profile dev` |
 
-### 6.2 PROD (target: one AWS EC2 VM, not created yet)
+### 6.2 PROD (one AWS EC2 VM, live since 2026-11-30; WildFly is the public edge since 2026-12-04)
 
 ```mermaid
 flowchart LR
-    U["Browsers"] -->|"HTTPS 443"| NGINX["Nginx<br/>TLS (Let's Encrypt)"]
+    U["Browsers"] -->|"HTTPS 443 / HTTP 80 redirect"| DS
     GW["Raspberry Pi"] -.->|"MQTT TLS 8883 (if P1 confirms)"| MQ["Mosquitto"]
     subgraph VM["EC2 Ubuntu 24.04, c7i-flex.large, eu-north-1"]
-        NGINX -->|"http 127.0.0.1:8180<br/>Host header"| DS["WildFly default-server<br/>client / admin / api hosts"]
+        DS["WildFly default-server<br/>0.0.0.0:443 (Let's Encrypt) and :80<br/>client / admin / api hosts"]
         DS --- IS["WildFly internal-server<br/>https 127.0.0.1:8443<br/>/core, /iam"]
         IS -->|"127.0.0.1:27017 SCRAM-SHA-256"| M[("MongoDB 7 (Docker)<br/>data on dedicated EBS")]
         MQ -.-> NR["Node-RED"] -.-> DS
@@ -264,15 +264,15 @@ flowchart LR
 
 | Listener | Bind | Purpose |
 |---|---|---|
-| Nginx 80 / 443 | public | ACME + redirect / TLS, host routing (`client.`, `admin.`, `api.`; `api.` serves only `/api/`) |
-| WildFly HTTP `default-server` | `127.0.0.1:8180` | Nginx upstream; virtual hosts for the 3 public WARs (`proxy-address-forwarding`) |
+| WildFly `default-server` HTTP 80 / HTTPS 443 | public (`external` interface) | Public edge, no reverse proxy: Let's Encrypt certificate (`public.p12`, reloaded without restart), HTTP→HTTPS redirect, HSTS/CSP/nosniff, ACME challenges, host routing (`client.`, `admin.`, `api.`; only `/api` on `api.`), unknown hosts 404, login request limit; `X-Forwarded-*` ignored |
+| WildFly HTTP `local` listener | `127.0.0.1:8180` | Server-side health checks only (`deploy-wars.sh`, `runtime-acceptance.sh`) |
 | WildFly HTTPS `internal-server` | `127.0.0.1:8443` | CORE and IAM only (TLS 1.2/1.3, `museumInternalKS`) |
 | WildFly management | `127.0.0.1:9990` | Never public |
 | MongoDB | `127.0.0.1:27017` | App user `smartmuseum`, role `readWrite` on `smart_museum_prod`, SCRAM-SHA-256 |
 
 - **WildFly:** 42.0.0.Final on Java 21 (`openjdk-21-jre-headless`, `JAVA_HOME` pinned through a systemd drop-in). Runs as the `smartmuseum` user with the systemd unit `smart-museum-wildfly` (`EnvironmentFile=/etc/smart-museum/prod.env`, hardening options). JVM: `-Xms256m -Xmx1024m -XX:MaxMetaspaceSize=384m`.
 - **MongoDB:** `deployment/production/mongo/docker-compose.yml`. `mongo:7`, bind mount `${MONGO_DATA_DIR}` (default `/srv/smart-museum/mongo`, on the dedicated volume), `--wiredTigerCacheSizeGB 1`, `mem_limit 1536m`, healthcheck, log rotation. The user is created by `create-app-user.js`.
-- **Memory budget (4 GiB):** WildFly ≈ 1.6 GiB, MongoDB ≤ 1.5 GiB, OS/Docker/Nginx ≈ 0.7 GiB, plus a 2 GB swap file.
+- **Memory budget (4 GiB):** WildFly ≈ 1.6 GiB, MongoDB ≤ 1.5 GiB, OS/Docker ≈ 0.7 GiB, plus a 2 GB swap file.
 - **Server configuration files:**
   - `/etc/smart-museum/server.env`: host names, `MONGO_*`, `SWAP_SIZE`, `ENABLE_MQTT`; no secrets.
   - `prod.env`, `mongo.env`, `tls/`: secrets.
@@ -346,7 +346,8 @@ The manifest is not signed. Trust in a CI package comes from `deploy.yml`, which
 | `deployment/production/setup-server.sh` | Server, root | Packages, Java 21 check, `smartmuseum` user, WildFly 42 (SHA-1 checked), secrets (first run), WildFly configuration, UFW, swap, MongoDB data-volume check, Compose, systemd | Refuses MongoDB data on the root disk; never overwrites secrets |
 | `deployment/production/create-secrets.sh` | Server, root | `prod.env`, `mongo.env`, internal keystore and certificate, first ADMIN | Never overwrites `prod.env`; prints nothing secret |
 | `deployment/production/configure-wildfly.sh` | Server, root | Applies the production CLI template to a pristine `standalone.xml` | Restores the previous file on failure |
-| `deployment/production/enable-https.sh`, `render-nginx.sh` | Server, root | Let's Encrypt (`DRY_RUN=1` for staging) and Nginx configuration | M7 |
+| `deployment/production/enable-https.sh`, `install-public-cert.sh` | Server, root | Let's Encrypt via WildFly (`--webroot`, `DRY_RUN=1` for staging); deploy hook converts the certificate to `public.p12` and reloads WildFly | Checks WildFly serves ACME first; never restarts WildFly |
+| `deployment/production/migrate-nginx-to-wildfly.sh` | Server, root | One-time move of a running server from Nginx to the WildFly edge (`--check`, `--rollback`) | Backup first; automatic return to Nginx on any failed check |
 | `deployment/deploy-linux.sh`, `health-linux.sh` | Server, root | Verify + deploy / rollback; health checks only | Verification before any change |
 | `deployment/production/runtime-acceptance.sh` | Server, root | 36+ read-only checks with the real WARs (JVM, listeners, TLS trust and host name, health, MongoDB auth and roles, limits, data volume, permissions, deployed checksums); JSON report | Changes nothing |
 | `deployment/production/m5-readiness.sh` *(M5, in progress)* | Server, root | Read-only PASS/FAIL/WARN/BLOCKED readiness report | Changes nothing |
@@ -470,7 +471,7 @@ SMART-MUSEUM/
 |   |-- build-linux.sh, verify-release.sh, release_manifest.py, deploy-linux.sh, health-linux.sh
 |   |-- m3-validate.sh, check-ingest-token.sh
 |   |-- aws/              m4-provision.sh, m4.env.example
-|   |-- production/       server scripts, WildFly CLI template, systemd unit, nginx/, mongo/, README.md (runbook)
+|   |-- production/       server scripts, WildFly CLI template (public edge + internal server), systemd unit, mongo/, README.md (runbook)
 |   `-- tests/            deployment test suites and static checkers
 |-- .github/workflows/    ci.yml, deploy.yml, middleware-ci.yml, frontend-ci.yml
 `-- DOCS/                 architecture, handoffs, P1/P3 audits, deployment/ milestone reports
