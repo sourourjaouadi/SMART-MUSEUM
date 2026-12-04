@@ -1,8 +1,38 @@
 # Production server
 
-One Ubuntu 24.04 VM: Nginx (HTTPS), WildFly (five WARs) and MongoDB. Only 22, 80 and 443 are
-public (plus 8883 if `ENABLE_MQTT=1`). WildFly (8180), CORE/IAM (8443), management (9990) and
-MongoDB (27017) listen on loopback. Mosquitto and Node-RED: see [`mosquitto/README.md`](../../mosquitto/README.md).
+One Ubuntu 24.04 VM: WildFly (five WARs, and the public HTTPS edge itself: no reverse proxy) and
+MongoDB. Only 22, 80 and 443 are public (plus 8883 if `ENABLE_MQTT=1`); WildFly owns 80 and 443.
+The health listener (8180), CORE/IAM (8443), management (9990) and MongoDB (27017) listen on
+loopback. Mosquitto and Node-RED: see [`mosquitto/README.md`](../../mosquitto/README.md).
+
+## Public edge: WildFly serves 80/443 (no Nginx)
+
+| Function | How WildFly does it (`wildfly-production.cli.template`) |
+|---|---|
+| HTTPS 443, HTTP 80 | `default-server` listeners on interface `external` (all IPv4 addresses); everything else on loopback. The service runs as `smartmuseum` with only `CAP_NET_BIND_SERVICE`. |
+| Certificate | Let's Encrypt (`certbot --webroot`, ACME files served by WildFly from `/var/www/letsencrypt`), converted by `install-public-cert.sh` (certbot deploy hook) to `/etc/smart-museum/tls/public.p12` and reloaded **without restart**. TLS 1.2/1.3. Until the first issuance: a temporary self-signed certificate. |
+| HTTP → HTTPS | Redirect filter on the three hosts (except `/.well-known/acme-challenge/`) |
+| Security headers | HSTS (HTTPS only), `X-Content-Type-Options`, and on Client/Admin `Referrer-Policy` and the CSP limited to the API host |
+| Routing | Undertow virtual hosts: Client, Admin, API (`/api` only); CORE/IAM only on `internal-server` 127.0.0.1:8443 |
+| Unknown names / IP | 404; WildFly welcome page and EJB `http-invoker` removed |
+| Login protection | `request-limit` on `/api/auth/login`: at most 5 concurrent requests, 20 queued (global, not per IP address), plus BCrypt cost 12 |
+| Forwarded headers | `X-Forwarded-*` ignored on the public listeners; trusted only on the loopback 8180 listener used by the health checks |
+
+**Migrating a running server that still has Nginx** (one time, about 1–2 minutes of downtime),
+from an up-to-date checkout of `main`:
+
+```bash
+sudo bash deployment/production/migrate-nginx-to-wildfly.sh --check   # read-only preflight
+sudo bash deployment/production/migrate-nginx-to-wildfly.sh           # back up, migrate, verify
+sudo bash deployment/production/runtime-acceptance.sh                 # includes the edge-* checks
+```
+
+It backs up `standalone.xml`, the systemd unit, `/etc/nginx` and the certbot renewal file to
+`/root/smart-museum-edge-backup-<time>/`, converts the existing Let's Encrypt certificate, applies
+the configuration, stops and disables Nginx (kept installed), starts WildFly on 80/443, verifies
+certificate, redirect, headers, `/core` hidden and unknown hosts, and moves certificate renewal to
+WildFly. Any failure restores Nginx automatically. Manual return to Nginx:
+`sudo bash deployment/production/migrate-nginx-to-wildfly.sh --rollback`.
 
 ## Status
 
@@ -66,7 +96,7 @@ sudo bash deployment/production/prepare-data-volume.sh --volume-id vol-... --for
 ```
 
 The read-only readiness command reports `PASS`, `FAIL`, `WARN` or `BLOCKED` for OS/architecture,
-packages, Docker/Compose, MongoDB, WildFly, Nginx, TLS, UFW, swap, memory, disk and public listeners.
+packages, Docker/Compose, MongoDB, WildFly (public edge on 443, no reverse proxy), TLS key store, UFW, swap, memory, disk and public listeners.
 It does not restart services, create files or repair configuration. Exit status is non-zero if a
 `FAIL` or `BLOCKED` remains. A `WARN` does not change the exit status.
 
@@ -149,7 +179,7 @@ sudo bash deployment/production/m6-deploy.sh \
 
 - VM with a public IP, Ubuntu 24.04 x86_64, 2 vCPU and 4 GB of RAM minimum, SSH key sign-in.
   Memory budget: WildFly about 1.6 GB (heap 1 GB + Metaspace 384 MB + threads), MongoDB 1.5 GB
-  container limit (WiredTiger cache 1 GB), OS, Docker and Nginx about 0.7 GB.
+  container limit (WiredTiger cache 1 GB), OS and Docker about 0.7 GB.
 - Two disks: the root disk (16 GB or more) and a **separate data volume for MongoDB** (20 GB or
   more), prepared and mounted on `/srv/smart-museum` before `setup-server.sh`:
 

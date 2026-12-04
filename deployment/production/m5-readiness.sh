@@ -31,7 +31,7 @@ fi
 case "$(uname -m 2>/dev/null || true)" in x86_64|amd64) record PASS "Architecture: x86_64";; *) record FAIL "Architecture unsupported: $(uname -m 2>/dev/null); remediation: use x86_64.";; esac
 
 missing=
-for tool in apt-get curl openssl java systemctl ss docker findmnt ufw nginx certbot; do
+for tool in apt-get curl openssl java systemctl ss docker findmnt ufw certbot; do
   command -v "$tool" > /dev/null 2>&1 || missing="$missing $tool"
 done
 [ -z "$missing" ] && record PASS "Required tools present" || record FAIL "Missing prerequisite tools:$missing; remediation: rerun m5-bootstrap.sh apply."
@@ -77,11 +77,23 @@ if systemctl is-active --quiet smart-museum-wildfly 2>/dev/null; then
 else
   record BLOCKED "WildFly systemd service inactive; remediation: inspect journalctl -u smart-museum-wildfly."
 fi
-if command -v nginx > /dev/null 2>&1; then
-  nginx -t > /dev/null 2>&1 && record PASS "Nginx configuration valid" || record FAIL "Nginx configuration invalid; remediation: run nginx -t."
-  systemctl is-active --quiet nginx 2>/dev/null && record PASS "Nginx service active" || record WARN "Nginx inactive; remediation: start or inspect nginx."
+# WildFly is the public edge: it must own 80/443 itself, and no reverse proxy may hold those ports.
+if systemctl is-active --quiet nginx 2>/dev/null; then
+  record FAIL "Nginx is active; remediation: WildFly serves 80/443 (migrate-nginx-to-wildfly.sh), stop and disable nginx."
 else
-  blocked_missing "Nginx unavailable"
+  record PASS "No reverse proxy active (WildFly is the public edge)"
+fi
+if ss -ltnpH 'sport = :443' 2>/dev/null | grep -q '"java"'; then
+  record PASS "WildFly listens on 443"
+else
+  record WARN "WildFly does not listen on 443 yet; remediation: run configure-wildfly.sh, restart smart-museum-wildfly."
+fi
+if [ -s "$CONF/tls/public.p12" ]; then
+  stat -c '%U %a' "$CONF/tls/public.p12" 2>/dev/null | grep -qx 'smartmuseum 600' &&
+    record PASS "Public key store public.p12 owned by smartmuseum, mode 600" ||
+    record FAIL "public.p12 ownership/permissions unsafe; remediation: rerun install-public-cert.sh."
+else
+  record WARN "Public key store public.p12 missing; remediation: run configure-wildfly.sh then enable-https.sh."
 fi
 
 cert=/etc/letsencrypt/live/smart-museum/fullchain.pem
