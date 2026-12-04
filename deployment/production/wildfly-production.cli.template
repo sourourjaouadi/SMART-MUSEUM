@@ -1,15 +1,78 @@
 # Rendered by configure-wildfly.sh; applied offline to a pristine standalone.xml.
-# Public traffic: Nginx terminates HTTPS and proxies to 127.0.0.1:8180.
-# CORE and IAM: internal-server only, HTTPS on 127.0.0.1:8443.
+# WildFly is the public edge (no reverse proxy):
+#   - default-server: HTTP 80 and HTTPS 443 on interface "external" (all IPv4 addresses), Let's Encrypt
+#     certificate in /etc/smart-museum/tls/public.p12 (install-public-cert.sh), HTTP -> HTTPS redirect,
+#     security headers, ACME challenge directory, unknown host names refused;
+#   - a loopback HTTP listener on 127.0.0.1:8180 for the server's own health checks;
+#   - CORE and IAM: internal-server only, HTTPS on 127.0.0.1:8443.
+# Every other socket (management 9990, transactions) stays on loopback (-b / -bmanagement 127.0.0.1).
 embed-server --server-config=standalone.xml --std-out=discard
 batch
-/subsystem=undertow/server=default-server/https-listener=https:remove
+
+# ---- Interfaces and sockets ------------------------------------------------------------------------
+/interface=external:add(any-address=true)
+/socket-binding-group=standard-sockets/socket-binding=http:write-attribute(name=interface,value=external)
+/socket-binding-group=standard-sockets/socket-binding=http:write-attribute(name=port,value=80)
+/socket-binding-group=standard-sockets/socket-binding=https:write-attribute(name=interface,value=external)
 /socket-binding-group=standard-sockets/socket-binding=https:write-attribute(name=port,value=443)
-/socket-binding-group=standard-sockets/socket-binding=http:write-attribute(name=port,value=8180)
-/subsystem=undertow/server=default-server/http-listener=default:write-attribute(name=proxy-address-forwarding,value=true)
+/socket-binding-group=standard-sockets/socket-binding=http-local:add(interface=public,port=8180)
+
+# ---- Public TLS (Let's Encrypt, converted to PKCS12 by install-public-cert.sh) --------------------
+/subsystem=elytron/key-store=museumPublicKS:add(path="/etc/smart-museum/tls/public.p12",type=PKCS12,credential-reference={clear-text="${env.TLS_KEYSTORE_PASSWORD}"})
+/subsystem=elytron/key-manager=museumPublicKM:add(key-store=museumPublicKS,credential-reference={clear-text="${env.TLS_KEYSTORE_PASSWORD}"})
+/subsystem=elytron/server-ssl-context=museumPublicSSC:add(key-manager=museumPublicKM,protocols=["TLSv1.3","TLSv1.2"])
+
+# ---- Listeners -------------------------------------------------------------------------------------
+# Public HTTP 80: no proxy in front, so X-Forwarded-* headers are never trusted here.
+/subsystem=undertow/server=default-server/http-listener=default:write-attribute(name=proxy-address-forwarding,value=false)
+/subsystem=undertow/server=default-server/https-listener=https:write-attribute(name=ssl-context,value=museumPublicSSC)
+/subsystem=undertow/server=default-server/https-listener=https:write-attribute(name=enable-http2,value=true)
+/subsystem=undertow/server=default-server/https-listener=https:write-attribute(name=max-post-size,value=1048576)
+# Loopback only: deploy-wars.sh and runtime-acceptance.sh send Host and X-Forwarded-Proto: https.
+/subsystem=undertow/server=default-server/http-listener=local:add(socket-binding=http-local,proxy-address-forwarding=true,redirect-socket=https)
+
+# ---- Filters and handlers --------------------------------------------------------------------------
+/subsystem=undertow/configuration=filter/expression-filter=museum-https-redirect:add(expression="not secure and not path-prefix('/.well-known/acme-challenge') -> redirect('https://%{i,Host}%U%q')")
+/subsystem=undertow/configuration=filter/response-header=museum-hsts:add(header-name="Strict-Transport-Security",header-value="max-age=31536000")
+/subsystem=undertow/configuration=filter/response-header=museum-nosniff:add(header-name="X-Content-Type-Options",header-value="nosniff")
+/subsystem=undertow/configuration=filter/response-header=museum-referrer:add(header-name="Referrer-Policy",header-value="no-referrer")
+/subsystem=undertow/configuration=filter/response-header=museum-csp:add(header-name="Content-Security-Policy",header-value="default-src 'self'; connect-src 'self' https://@API_HOST@; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+/subsystem=undertow/configuration=filter/request-limit=museum-login-limit:add(max-concurrent-requests=5,queue-size=20)
+/subsystem=undertow/configuration=filter/expression-filter=museum-reject:add(expression="response-code(404)")
+/subsystem=undertow/configuration=handler/file=museum-acme:add(path="/var/www/letsencrypt/.well-known/acme-challenge",directory-listing=false)
+
+# ---- Unknown host names and IP access: nothing served (welcome page and EJB http-invoker removed) ----
+/subsystem=undertow/server=default-server/host=default-host/location=\/:remove
+/subsystem=undertow/server=default-server/host=default-host/setting=http-invoker:remove
+/subsystem=undertow/server=default-server/host=default-host/filter-ref=museum-reject:add
+
+# ---- Client PWA ------------------------------------------------------------------------------------
 /subsystem=undertow/server=default-server/host=smartmuseum-host:add(alias=["@CLIENT_HOST@"])
+/subsystem=undertow/server=default-server/host=smartmuseum-host/location=\/.well-known\/acme-challenge:add(handler=museum-acme)
+/subsystem=undertow/server=default-server/host=smartmuseum-host/filter-ref=museum-https-redirect:add(priority=10)
+/subsystem=undertow/server=default-server/host=smartmuseum-host/filter-ref=museum-hsts:add(predicate="secure")
+/subsystem=undertow/server=default-server/host=smartmuseum-host/filter-ref=museum-nosniff:add
+/subsystem=undertow/server=default-server/host=smartmuseum-host/filter-ref=museum-referrer:add
+/subsystem=undertow/server=default-server/host=smartmuseum-host/filter-ref=museum-csp:add
+
+# ---- Admin PWA -------------------------------------------------------------------------------------
 /subsystem=undertow/server=default-server/host=admin-smartmuseum-host:add(alias=["@ADMIN_HOST@"])
+/subsystem=undertow/server=default-server/host=admin-smartmuseum-host/location=\/.well-known\/acme-challenge:add(handler=museum-acme)
+/subsystem=undertow/server=default-server/host=admin-smartmuseum-host/filter-ref=museum-https-redirect:add(priority=10)
+/subsystem=undertow/server=default-server/host=admin-smartmuseum-host/filter-ref=museum-hsts:add(predicate="secure")
+/subsystem=undertow/server=default-server/host=admin-smartmuseum-host/filter-ref=museum-nosniff:add
+/subsystem=undertow/server=default-server/host=admin-smartmuseum-host/filter-ref=museum-referrer:add
+/subsystem=undertow/server=default-server/host=admin-smartmuseum-host/filter-ref=museum-csp:add
+
+# ---- Public API (only /api is deployed on this host; CORE and IAM are on internal-server) -----------
 /subsystem=undertow/server=default-server/host=api-smartmuseum-host:add(alias=["@API_HOST@"])
+/subsystem=undertow/server=default-server/host=api-smartmuseum-host/location=\/.well-known\/acme-challenge:add(handler=museum-acme)
+/subsystem=undertow/server=default-server/host=api-smartmuseum-host/filter-ref=museum-https-redirect:add(priority=10)
+/subsystem=undertow/server=default-server/host=api-smartmuseum-host/filter-ref=museum-hsts:add(predicate="secure")
+/subsystem=undertow/server=default-server/host=api-smartmuseum-host/filter-ref=museum-nosniff:add
+/subsystem=undertow/server=default-server/host=api-smartmuseum-host/filter-ref=museum-login-limit:add(predicate="path('/api/auth/login')")
+
+# ---- Internal TLS for CORE and IAM (unchanged) -----------------------------------------------------
 /subsystem=elytron/key-store=museumInternalKS:add(path="${env.TLS_KEYSTORE_PATH}",type=PKCS12,credential-reference={clear-text="${env.TLS_KEYSTORE_PASSWORD}"})
 /subsystem=elytron/key-manager=museumInternalKM:add(key-store=museumInternalKS,credential-reference={clear-text="${env.TLS_KEYSTORE_PASSWORD}"})
 /subsystem=elytron/server-ssl-context=museumInternalSSC:add(key-manager=museumInternalKM,protocols=["TLSv1.3","TLSv1.2"])

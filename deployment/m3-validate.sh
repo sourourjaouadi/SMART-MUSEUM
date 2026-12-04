@@ -77,6 +77,7 @@ run volume-tests "prepare-data-volume.sh: refusals, confirmation, idempotence, f
 run m4-tests "m4-provision.sh with a stub aws: no unconfirmed mutation, idempotent, verify" bash deployment/tests/test-m4-provision.sh
 run m5-tests "m5 bootstrap/readiness contracts" bash deployment/tests/test-m5.sh
 run m6-tests "m6 deployment/rollback workflow contracts" bash deployment/tests/test-m6.sh
+run edge-tests "WildFly public edge: CLI template, unit, certificate hook, migration preflight" bash deployment/tests/test-wildfly-edge.sh
 run secret-scan "no secret-like value in tracked files" "$PYTHON" -I deployment/tests/check_secrets.py
 if command -v docker > /dev/null && docker compose version > /dev/null 2>&1; then
   compose() {

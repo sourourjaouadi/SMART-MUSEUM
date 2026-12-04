@@ -414,6 +414,36 @@ The course architecture document specifies the same shape: Nginx (TLS) on 443, N
 
 **Recommendation:** adopt the target with the internal-HTTPS amendment, and treat "no Nginx config, no production alias set, no internal TLS listener" as the remaining work. Decision owner: P2.
 
+### D6a — WildFly as the public edge, without Nginx (2026-12-04, supersedes the Nginx part of D6)
+
+**Status: DECIDED by P2 (team decision of 2026-12-04); IMPLEMENTED in the repository; live server
+migration pending** (`deployment/production/migrate-nginx-to-wildfly.sh`, run by the operator).
+
+**Decision.** WildFly serves HTTP 80 and HTTPS 443 directly. Nginx is removed from the production
+scripts. Everything else in D6 stays: the internal HTTPS `internal-server` for CORE/IAM on
+127.0.0.1:8443, management on loopback, MongoDB never public.
+
+**Deviation to note:** the course architecture document draws Nginx (TLS) in front of an internal
+WildFly. With this decision, WildFly is itself the TLS endpoint exposed on 443. If the course
+requires a reverse proxy, revert with `migrate-nginx-to-wildfly.sh --rollback` on the server and
+revert the repository change.
+
+| Former Nginx role | WildFly implementation (`wildfly-production.cli.template`) | Difference |
+|---|---|---|
+| Owns 0.0.0.0:80/443 | `default-server` listeners on interface `external`; the service runs as `smartmuseum` with only `CAP_NET_BIND_SERVICE` | — |
+| TLS with Let's Encrypt | Elytron key store `public.p12`, written by `install-public-cert.sh` (certbot deploy hook) and reloaded with `key-store:load` + `key-manager:init` (no restart); TLS 1.2/1.3 | Certificate converted to PKCS12 |
+| ACME HTTP-01 | `/.well-known/acme-challenge` file handler on the three hosts (`/var/www/letsencrypt`) | — |
+| HTTP → HTTPS 301 | Expression filter `redirect(...)` | Status **302** instead of 301 (HSTS then pins HTTPS) |
+| Host routing, `/api` only on the API host | Undertow virtual hosts (unchanged); CORE/IAM on `internal-server` | — |
+| Unknown host or IP: 444 / TLS handshake refused | 404 on `default-host`; welcome page and EJB `http-invoker` removed | HTTPS by IP completes a handshake (certificate name mismatch), then 404 |
+| HSTS, nosniff, Referrer-Policy, CSP | `response-header` filters (HSTS only on HTTPS) | — |
+| `client_max_body_size 1m` | `max-post-size=1048576` on the HTTPS listener | Applies to all three hosts |
+| `limit_req` 30/min per IP on `/api/auth/login` | `request-limit` filter: 5 concurrent, 20 queued | **Global, not per IP address**; BCrypt cost 12 still slows each attempt |
+| `X-Forwarded-*` set by the proxy | No proxy: `proxy-address-forwarding=false` on public listeners (forged headers ignored); `true` only on the loopback 8180 health listener | — |
+
+Verification: `deployment/tests/test-wildfly-edge.sh` (CI) and the `edge-*` checks of
+`runtime-acceptance.sh` on the server.
+
 ---
 
 ### D7 — VM sizing and budget
