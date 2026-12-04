@@ -28,6 +28,8 @@ The system is organised in four layers:
 3. **Middleware layer:** three independently deployable Jakarta EE 11 WAR applications on WildFly: **API** (public REST endpoints), **IAM** (identity and access management) and **CORE** (museum business logic, W3C WoT and persistence with Jakarta Data / Jakarta NoSQL). API communicates with IAM and CORE over authenticated internal HTTP. A shared **Contracts** JAR carries the request and response types.
 4. **Presentation layer:** two React + Vite PWAs, `pwa-client` (CLIENT dashboard) and `pwa-admin` (ADMIN back office), both connected to the API.
 
+A **conservation assistant** (`POST /api/ai/chat`, LangChain4j with a remote Llama) answers questions in French. It reads data **only through an MCP server** built into the API WAR (`POST /api/mcp`, read-only tools, the user's JWT on every call), so it never sees more than the signed-in user may see. Details: [`DOCS/AI_MCP.md`](DOCS/AI_MCP.md).
+
 ### Technical architecture (current implementation)
 
 ```mermaid
@@ -317,6 +319,12 @@ Base path: `/api`. Full contract: [`contracts/openapi.yaml`](contracts/openapi.y
 | GET | `/api/things`, `/api/things/{deviceId}` | Bearer, ADMIN | W3C WoT Thing Descriptions (`application/td+json`) |
 | POST | `/api/things` | `X-Service-Token` | Thing Description announcement (discovery) |
 | POST | `/api/ingest/measurements` | `X-Service-Token` | Measurement ingestion (Node-RED) |
+| POST | `/api/ai/chat` | Bearer | Conservation assistant: observed measurements then sourced recommendations; `503 AI_UNAVAILABLE` if the model does not answer |
+| POST | `/api/mcp` | Bearer | MCP server (JSON-RPC 2.0, Streamable HTTP): read-only tools `listMyZones`, `getLatestMeasurements`, `getHistoricalMeasurements`, `getDeviceStatus`, `searchApprovedGuidance`, limited to the caller's role and zones |
+
+### Testing the MCP server with MCP Inspector
+
+Sign in (`POST /api/auth/login`) to get a JWT, run `npx @modelcontextprotocol/inspector`, choose the **Streamable HTTP** transport with the URL `https://api.smartmuseum-iot.me/api/mcp` and the header `Authorization: Bearer <JWT>`, then **List Tools** and call `getLatestMeasurements` with `{"zoneId":"salle-01"}`. With a CLIENT token for another room, the call returns `isError: true` ("Accès à cette zone non autorisé."). Any MCP client (Claude Desktop, ...) works the same way. See [`DOCS/AI_MCP.md`](DOCS/AI_MCP.md).
 
 **Response codes:** `401` = missing or invalid credentials; `403` = authenticated but not allowed (role or zone); `409` = conflict with the current state (for example approving a device without a Thing Description, or an email that already exists). Errors are returned as `{"error": "...", "message": "..."}`.
 
@@ -443,8 +451,8 @@ The development server uses mock mode by default. Set `VITE_DATA_MODE=api` only 
 
 | Component | Command | Tests in the repository |
 |---|---|---|
-| Middleware | `mvn -f middleware/pom.xml clean verify` | 93 JUnit 5 tests (CORE 55, IAM 16, API 22) |
-| Client PWA | `cd pwa-client && npm test` | 46 Node.js tests + 14 Vitest component tests |
+| Middleware | `mvn -f middleware/pom.xml clean verify` | 111 JUnit 5 tests (CORE 55, IAM 16, API 40, including the MCP server, the assistant and the real LangChain4j MCP client over HTTP) |
+| Client PWA | `cd pwa-client && npm test` | 49 Node.js tests + 18 Vitest component tests |
 | Admin PWA | `cd pwa-admin && npm test` | 17 Node.js tests + 45 Vitest component tests |
 | Gateway agent | `cd gateway-agent && python3 -m pytest -q` | 39 pytest tests; no Raspberry Pi or broker needed |
 | Node-RED flow | `node --test node-red/test/flows.test.mjs` | 31 Node.js tests: flow structure, no secrets, validation, routing, retries, Thing Description relay |
@@ -474,6 +482,7 @@ A healthy middleware does not prove that the physical IoT chain works: the gatew
 - **Device trust:** only devices approved by an ADMIN (`active`) can send measurements, and only for the properties and units declared in their Thing Description.
 - **Secrets** (`INGEST_SERVICE_TOKEN`, `INTER_SERVICE_TOKEN`, `JWT_SIGNING_KEY_BASE64`, bootstrap administrator password, keystore password) are environment variables, kept out of Git and never logged.
 - **CORS** is limited to the configured PWA origins.
+- **AI assistant and MCP:** every MCP tool is read-only and re-checks the user's role and zones on the server, whatever the model asks; the user's JWT is forwarded to `/api/mcp`, `Origin` is checked, requests are limited to 64 KiB, and each tool call is written to an audit log (user, tool, arguments, outcome). `AI_API_KEY` lives only in the server environment and is never logged.
 - **Local HTTPS:** WildFly uses the standard ports (HTTPS 443, HTTP 80 redirecting to HTTPS) with a mkcert certificate trusted for the current Windows user.
 - **Production:** Let's Encrypt certificate (TLS 1.2 and 1.3 only), HSTS and a Content Security Policy; CORE, IAM, WildFly management and MongoDB listen on loopback only; SSH by key only, no root login, restricted to administrator addresses; secrets in root-only files on the server, never in Git.
 
@@ -497,6 +506,7 @@ A healthy middleware does not prove that the physical IoT chain works: the gatew
 - Local WildFly deployment over HTTPS on the standard ports, with build, deployment, rollback and acceptance scripts.
 - Production on AWS: HTTPS on the three public names, five WARs deployed, MongoDB on an encrypted volume, daily backups kept 14 days, restore, deployment, rollback and reboot tested on the live server (evidence: [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md)).
 - Simulated gateway → Mosquitto → Node-RED → production API: discovery, ADMIN approval and live readings in the Client PWA.
+- Conservation assistant and MCP server: `POST /api/ai/chat` (LangChain4j, Ollama or an OpenAI-compatible Llama, `mock` mode without a model), `POST /api/mcp` with read-only tools filtered by role and zone and an audit trail, RAG over three team-written conservation guides, assistant panel in the Client PWA ([`DOCS/AI_MCP.md`](DOCS/AI_MCP.md)). In production the assistant runs in `mock` mode until a model endpoint is configured.
 - GitHub Actions CI for every component, and CD: the manual `deploy.yml` workflow deploys a verified CI release after approval in the protected `production` environment, and rolls back by redeploying an earlier release (both verified on 30 November).
 
 ### Not yet connected
@@ -513,7 +523,7 @@ A healthy middleware does not prove that the physical IoT chain works: the gatew
 - Add user-list and threshold endpoints and connect the corresponding Admin pages.
 - Alerts and notifications to museum staff when a threshold is exceeded.
 - Real-time updates to the PWAs (WebSocket).
-- AI-assisted analysis of measurements (planned in sprint S5).
+- Alert tool for the assistant once the alert module exists; a hosted Llama endpoint for the production assistant (today `AI_MODE=mock`).
 - MQTT over TLS on the cloud server (the HTTPS deployment is live).
 
 These items are planned and are not implemented functionality.

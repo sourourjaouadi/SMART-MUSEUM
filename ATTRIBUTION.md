@@ -34,6 +34,7 @@
 | Documentation technique : handoff | ChatGPT + Codex | Génération d'une documentation technique pour le transfert du module d'authentification : architecture, API, configuration, sécurité et tests. |
 | Client PWA : intégration backend | ChatGPT + Codex | Préparation d'un prompt d'intégration pour connecter l'interface Client aux API REST, gérer le login JWT et afficher les appareils et mesures réelles tout en conservant le mode démo. |
 | Admin PWA : intégration backend | ChatGPT + Codex | Définition des étapes d'intégration future de l'interface administrateur : authentification ADMIN, inventaire des appareils, approbation et rejet. |
+| Assistant IA et serveur MCP (API, PWA client, tests, documentation) | Claude Opus 5.5 (Claude Code) | Génération, à partir du cahier des charges de l'équipe, du serveur MCP en lecture seule (`/api/mcp`), des outils filtrés par rôle et zone, de l'assistant LangChain4j (`/api/ai/chat`, modes ollama/openai/mock), du RAG, du panneau Assistant de la PWA, des tests et de `DOCS/AI_MCP.md`. Les trois fiches de conservation ont été rédigées comme résumés citant leurs sources (ASHRAE, ICC) ; l'équipe doit les relire et valider leur contenu avant la démonstration. |
 
 ---
 

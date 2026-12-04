@@ -116,6 +116,8 @@ check client-served "Client PWA index on $CLIENT_HOST" proxied "$CLIENT_HOST" /
 check admin-served "Admin PWA index on $ADMIN_HOST" proxied "$ADMIN_HOST" /
 check ingest-needs-token "POST /api/ingest/measurements without token -> 401" sh -c \
   "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'Host: $API_HOST' -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8180/api/ingest/measurements)\" = 401 ]"
+check ai-chat-needs-token "POST /api/ai/chat without token -> 401" sh -c   "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'Host: $API_HOST' -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' -d '{\"message\":\"test\"}' http://127.0.0.1:8180/api/ai/chat)\" = 401 ]"
+check mcp-needs-token "POST /api/mcp without token -> 401" sh -c   "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'Host: $API_HOST' -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8180/api/mcp)\" = 401 ]"
 
 # ---- Public edge: WildFly serves 80/443 itself (no reverse proxy) ------------------------------------
 pub() { curl -sS -m 10 --resolve "$1:443:127.0.0.1" "${@:3}" "https://$1$2"; }
