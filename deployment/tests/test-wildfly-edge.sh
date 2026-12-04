@@ -103,7 +103,8 @@ t "hook: WildFly reloads key store and key manager (no restart)" grep -qF 'museu
 t "hook: management interface on 127.0.0.1:9990 only" grep -qF -- '--controller=127.0.0.1:9990' "$WORK/calls"
 t "hook: no restart of WildFly" sh -c "! grep -q 'restart' '$WORK/calls'"
 grep -qF "$PASSWORD" <<< "$OUT" && ko "hook: password never printed" || ok "hook: password never printed"
-ls "$WORK/conf/tls/" | grep -q 'public.p12.' && ko "hook: no temporary file left" || ok "hook: no temporary file left"
+leftovers=$(find "$WORK/conf/tls" -name 'public.p12.*' | wc -l)
+[ "$leftovers" -eq 0 ] && ok "hook: no temporary file left" || ko "hook: no temporary file left ($leftovers found)"
 
 : > "$WORK/calls"; run_hook "$WORK/le" --no-reload
 [ $STATUS = 0 ] && ! grep -q jboss-cli "$WORK/calls" && ok "hook --no-reload: writes the key store, no reload" || ko "hook --no-reload" "$OUT"

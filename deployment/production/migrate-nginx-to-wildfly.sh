@@ -60,7 +60,8 @@ esac
 problems=0
 check() { if "${@:2}" > /dev/null 2>&1; then say "OK   $1"; else say "FAIL $1"; problems=$((problems + 1)); fi; }
 check "WildFly service active" systemctl is-active --quiet smart-museum-wildfly
-check "Let's Encrypt certificate present ($LE)" test -s "$LE/fullchain.pem" -a -s "$LE/privkey.pem"
+check "Let's Encrypt certificate present ($LE/fullchain.pem)" test -s "$LE/fullchain.pem"
+check "Let's Encrypt private key present ($LE/privkey.pem)" test -s "$LE/privkey.pem"
 check "certificate valid for 7+ days" openssl x509 -in "$LE/fullchain.pem" -noout -checkend 604800
 check "prod.env has TLS_KEYSTORE_PASSWORD" grep -q '^TLS_KEYSTORE_PASSWORD=.' "$CONF/prod.env"
 check "new CLI template in this checkout" grep -q 'museumPublicSSC' "$HERE/wildfly-production.cli.template"
