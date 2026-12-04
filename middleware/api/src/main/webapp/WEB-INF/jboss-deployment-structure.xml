@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  LangChain4j (assistant IA et client MCP) est empaquete dans ce WAR avec sa propre version de
+  Jackson. Les modules Jackson de WildFly passeraient avant les JAR du WAR et pourraient ne pas etre
+  compatibles : on les exclut, avec le fournisseur JSON Jackson de RESTEasy. Les ressources JAX-RS de
+  l'API continuent d'utiliser JSON-B (Yasson), comme avant.
+-->
+<jboss-deployment-structure xmlns="urn:jboss:deployment-structure:1.3">
+  <deployment>
+    <exclusions>
+      <module name="org.jboss.resteasy.resteasy-jackson2-provider"/>
+      <module name="com.fasterxml.jackson.core.jackson-core"/>
+      <module name="com.fasterxml.jackson.core.jackson-databind"/>
+      <module name="com.fasterxml.jackson.core.jackson-annotations"/>
+      <module name="com.fasterxml.jackson.datatype.jackson-datatype-jdk8"/>
+      <module name="com.fasterxml.jackson.datatype.jackson-datatype-jsr310"/>
+    </exclusions>
+  </deployment>
+</jboss-deployment-structure>
