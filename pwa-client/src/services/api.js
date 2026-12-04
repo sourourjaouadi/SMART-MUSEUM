@@ -423,7 +423,41 @@ export function createApiClient({
         endpoint,
       );
     },
+
+    /** Conservation assistant (POST /api/ai/chat): read-only decision support through MCP tools. */
+    async askAssistant(message, conversationId, options = {}) {
+      if (typeof message !== 'string' || message.trim().length < 1 || message.trim().length > 1000) {
+        throw new TypeError('The question must contain between 1 and 1000 characters.');
+      }
+      const body = { message: message.trim() };
+      if (conversationId) body.conversationId = conversationId;
+      return validateAssistantResponse(await requestJson('/api/ai/chat', {
+        ...options,
+        method: 'POST',
+        body,
+      }));
+    },
   };
+}
+
+const ASSISTANT_MODES = new Set(['ollama', 'openai', 'mock']);
+
+function validateAssistantResponse(payload) {
+  const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    typeof payload.answer !== 'string' ||
+    !isStringList(payload.toolsUsed) ||
+    !isStringList(payload.sources) ||
+    !ASSISTANT_MODES.has(payload.mode) ||
+    (payload.conversationId != null && typeof payload.conversationId !== 'string')
+  ) {
+    throw new ApiError('POST /api/ai/chat returned an invalid response.', {
+      code: 'INVALID_RESPONSE',
+    });
+  }
+  return payload;
 }
 
 const apiClient = createApiClient();
@@ -436,3 +470,4 @@ export const getZones = (...args) => apiClient.getZones(...args);
 export const getLatestMeasurements = (...args) =>
   apiClient.getLatestMeasurements(...args);
 export const getMeasurements = (...args) => apiClient.getMeasurements(...args);
+export const askAssistant = (...args) => apiClient.askAssistant(...args);

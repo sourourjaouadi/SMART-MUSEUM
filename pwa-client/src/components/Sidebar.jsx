@@ -29,6 +29,10 @@ export default function Sidebar() {
           <span aria-hidden="true">03</span>
           History
         </a>
+        <a className="sidebar__link" href="#assistant">
+          <span aria-hidden="true">04</span>
+          Assistant
+        </a>
       </nav>
 
       <div className="sidebar__note">
