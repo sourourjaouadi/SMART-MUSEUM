@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.logging.Logger;
 
 /**
@@ -52,11 +53,26 @@ public class GuidanceIndex {
     public record Chunk(String title, String reference, String text) { }
     public record Hit(String title, String reference, String text, double score) { }
 
+    /** Snapshot of the last retrieval, safe for logs and tests (never contains the user question). */
+    public record Diagnostics(String retrievalMethod, int indexedChunks, int lastResultCount,
+                              boolean embeddingInitialized, boolean embeddingInitializationFailed,
+                              String embeddingModel) { }
+
+    static final String METHOD_EMBEDDINGS = "embeddings";
+    static final String METHOD_KEYWORDS = "keywords";
+
     @Inject AiConfig config;
+    /** Test seam: deterministic unit tests can replace the provider model. */
+    Function<AiConfig, EmbeddingModel> embeddingModelFactory = GuidanceIndex::createEmbeddingModel;
     private volatile List<Chunk> chunks;
     private volatile InMemoryEmbeddingStore<TextSegment> store;
     private volatile EmbeddingModel embeddingModel;
     private volatile boolean embeddingsTried;
+    private volatile String lastRetrievalMethod = METHOD_KEYWORDS;
+    private volatile int lastResultCount;
+    private volatile boolean embeddingInitialized;
+    private volatile boolean embeddingInitializationFailed;
+    private volatile String embeddingModelName;
 
     public GuidanceIndex() { }
 
@@ -64,14 +80,24 @@ public class GuidanceIndex {
         this.config = config;
     }
 
-    /** "embeddings" ou "keywords". */
+    /** Actual retrieval path used by the last search: {@code embeddings} or {@code keywords}. */
     public String method() {
-        return store != null ? "embeddings" : "keywords";
+        return lastRetrievalMethod;
+    }
+
+    /** Diagnostic snapshot; indexedChunks is 0 until the guides have been loaded by a search. */
+    public Diagnostics diagnostics() {
+        List<Chunk> loaded = chunks;
+        return new Diagnostics(method(), loaded == null ? 0 : loaded.size(), lastResultCount,
+                embeddingInitialized, embeddingInitializationFailed, embeddingModelName);
     }
 
     public List<Hit> search(String query, int k) {
         List<Chunk> all = chunks();
-        if (query == null || query.isBlank()) return List.of();
+        if (query == null || query.isBlank()) {
+            completeSearch(METHOD_KEYWORDS, 0);
+            return List.of();
+        }
         initEmbeddings(all);
         if (store != null) {
             try {
@@ -82,12 +108,25 @@ public class GuidanceIndex {
                     TextSegment s = m.embedded();
                     hits.add(new Hit(s.metadata().getString("title"), s.metadata().getString("reference"), s.text(), m.score()));
                 }
-                if (!hits.isEmpty()) return hits;
+                if (!hits.isEmpty()) {
+                    completeSearch(METHOD_EMBEDDINGS, hits.size());
+                    return hits;
+                }
             } catch (RuntimeException e) {
-                LOG.warning("Guidance embeddings failed (" + e.getClass().getSimpleName() + "); keyword search used.");
+                LOG.warning("Guidance query embedding failed (" + e.getClass().getSimpleName()
+                        + "); keyword retrieval used.");
             }
         }
-        return keywordSearch(all, query, k);
+        List<Hit> hits = keywordSearch(all, query, k);
+        completeSearch(METHOD_KEYWORDS, hits.size());
+        return hits;
+    }
+
+    private void completeSearch(String method, int resultCount) {
+        lastRetrievalMethod = method;
+        lastResultCount = resultCount;
+        // The method is the actual path of this search, not merely the presence of an embedding store.
+        LOG.fine(() -> "Guidance retrieval: method=" + method + " results=" + resultCount);
     }
 
     // ---- keyword fallback -----------------------------------------------------------------------
@@ -180,18 +219,20 @@ public class GuidanceIndex {
     private synchronized void initEmbeddings(List<Chunk> all) {
         if (embeddingsTried) return;
         embeddingsTried = true;
-        if (config == null || config.mode().orElse(AiConfig.Mode.MOCK) == AiConfig.Mode.MOCK
-                || config.embeddingModel() == null || config.effectiveBaseUrl() == null) return;
+        if (config == null || config.mode().orElse(AiConfig.Mode.MOCK) == AiConfig.Mode.MOCK) return;
+        if (config.embeddingModel() == null) {
+            LOG.info("Guidance index: AI_EMBEDDING_MODEL unset; keyword retrieval active.");
+            return;
+        }
+        embeddingModelName = config.embeddingModel();
+        if (config.effectiveBaseUrl() == null) {
+            embeddingInitializationFailed = true;
+            LOG.warning("Guidance embeddings unavailable (model=" + embeddingModelName
+                    + "): no provider base URL; keyword retrieval active.");
+            return;
+        }
         try {
-            EmbeddingModel model = switch (config.mode().get()) {
-                case OLLAMA -> OllamaEmbeddingModel.builder().baseUrl(config.baseUrl()).modelName(config.embeddingModel())
-                        .timeout(AiConfig.TIMEOUT).build();
-                case OPENAI -> OpenAiEmbeddingModel.builder().baseUrl(config.baseUrl()).apiKey(config.apiKey())
-                        .modelName(config.embeddingModel()).timeout(AiConfig.TIMEOUT).build();
-                case GEMINI -> GoogleAiEmbeddingModel.builder().baseUrl(config.effectiveBaseUrl())
-                        .apiKey(config.apiKey()).modelName(config.embeddingModel()).timeout(AiConfig.TIMEOUT).build();
-                case MOCK -> null;
-            };
+            EmbeddingModel model = embeddingModelFactory.apply(config);
             List<TextSegment> segments = new ArrayList<>();
             for (Chunk c : all) {
                 segments.add(TextSegment.from(c.text(), Metadata.from("title", c.title()).put("reference", c.reference())));
@@ -201,10 +242,38 @@ public class GuidanceIndex {
             s.addAll(embeddings, segments);
             embeddingModel = model;
             store = s;
-            LOG.info("Guidance index: " + segments.size() + " excerpts embedded with " + config.embeddingModel());
+            embeddingInitialized = true;
+            LOG.info("Guidance index: embeddings ready model=" + embeddingModelName
+                    + " chunks=" + segments.size());
         } catch (RuntimeException e) {
-            LOG.warning("Guidance embeddings unavailable (" + e.getClass().getSimpleName() + "); keyword search used.");
+            embeddingInitializationFailed = true;
+            LOG.warning("Guidance embeddings unavailable (model=" + embeddingModelName + "): "
+                    + safeInitializationError(e, config.apiKey()) + "; keyword retrieval active.");
         }
+    }
+
+    private static EmbeddingModel createEmbeddingModel(AiConfig config) {
+        return switch (config.mode().orElseThrow()) {
+            case OLLAMA -> OllamaEmbeddingModel.builder().baseUrl(config.baseUrl()).modelName(config.embeddingModel())
+                    .timeout(AiConfig.TIMEOUT).build();
+            case OPENAI -> OpenAiEmbeddingModel.builder().baseUrl(config.baseUrl()).apiKey(config.apiKey())
+                    .modelName(config.embeddingModel()).timeout(AiConfig.TIMEOUT).build();
+            case GEMINI -> GoogleAiEmbeddingModel.builder().baseUrl(config.effectiveBaseUrl())
+                    .apiKey(config.apiKey()).modelName(config.embeddingModel()).timeout(AiConfig.TIMEOUT)
+                    .maxRetries(0).logRequests(false).logResponses(false).build();
+            case MOCK -> throw new IllegalStateException("no embedding model in mock mode");
+        };
+    }
+
+    /** One-line initialization error, with the secret and key query parameters redacted. */
+    private static String safeInitializationError(RuntimeException e, String apiKey) {
+        String message = e.getMessage();
+        if (message == null || message.isBlank()) return e.getClass().getSimpleName();
+        if (apiKey != null && !apiKey.isBlank()) message = message.replace(apiKey, "***");
+        message = message.replaceAll("(?i)([?&]key=)[^&\\s]+", "$1***");
+        message = message.replaceAll("\\s+", " ").trim();
+        if (message.length() > 300) message = message.substring(0, 300) + "...";
+        return e.getClass().getSimpleName() + ": " + message;
     }
 
     /** Lecture d'un guide complet (tests et documentation). */
