@@ -256,15 +256,33 @@ class McpLangChain4jInteropTest {
         CapturingModel failedModel = new CapturingModel();
         GuidanceIndex failedIndex = new GuidanceIndex(AiConfig.of(Map.of("AI_MODE", "mock"))) {
             @Override public List<Hit> search(String query, int k) {
-                throw new IllegalStateException("private retrieval failure");
+                throw new IllegalStateException("private retrieval failure https://guidance.internal/secret\n at retrieval.stack.Trace");
             }
         };
-        AiChatResponse failedResponse = ragService(failedIndex, failedModel).chat(McpFixtures.CLIENT_SALLE_01, TOKEN,
-                new AiChatRequest("Question générale", null));
+        List<String> retrievalLogs = new ArrayList<>();
+        Handler capture = new Handler() {
+            @Override public void publish(LogRecord record) {
+                retrievalLogs.add(record.getMessage() + (record.getThrown() == null ? "" : record.getThrown().toString()));
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        Logger aiLogger = Logger.getLogger(AiChatService.class.getName());
+        aiLogger.addHandler(capture);
+        AiChatResponse failedResponse;
+        try {
+            failedResponse = ragService(failedIndex, failedModel).chat(McpFixtures.CLIENT_SALLE_01, TOKEN,
+                    new AiChatRequest("Question générale", null));
+        } finally {
+            aiLogger.removeHandler(capture);
+        }
         assertTrue(failedModel.userPrompts.getFirst().contains("Aucun extrait pertinent"));
         assertFalse(failedResponse.answer.contains("private retrieval failure"));
         assertTrue(failedResponse.sources.isEmpty());
         assertTrue(failedResponse.sourceReferences.isEmpty());
+        assertTrue(retrievalLogs.stream().anyMatch(line -> line.contains("IllegalStateException")));
+        assertTrue(retrievalLogs.stream().noneMatch(line -> line.contains("guidance.internal")
+                || line.contains("retrieval.stack.Trace")));
     }
 
     private AiChatService ragService(GuidanceIndex index, CapturingModel model) {
@@ -292,6 +310,7 @@ class McpLangChain4jInteropTest {
     @Test
     void providerRequestFailuresAndTimeoutsReturnSanitizedUnavailableResponses() {
         String secret = "provider-internal-secret";
+        String internalUrl = "https://provider.internal.example/v1";
         List<String> logs = new java.util.ArrayList<>();
         Handler capture = new Handler() {
             @Override public void publish(LogRecord record) {
@@ -305,17 +324,44 @@ class McpLangChain4jInteropTest {
         root.addHandler(capture);
         root.setLevel(Level.ALL);
         try {
-            assertProviderFailure(secret, new IllegalStateException("provider rejected request: " + secret));
-            assertProviderFailure(secret, new RuntimeException("provider timeout: " + secret, new TimeoutException(secret)));
+            assertProviderFailure(secret, internalUrl, new IllegalStateException(
+                    "provider rejected request: " + secret + " " + internalUrl + "\n at provider.stack.Trace"));
+            assertProviderFailure(secret, internalUrl, new RuntimeException(
+                    "provider timeout: " + secret + " " + internalUrl, new TimeoutException(secret + " " + internalUrl)));
         } finally {
             root.removeHandler(capture);
             root.setLevel(previous);
         }
         assertFalse(logs.isEmpty());
         for (String line : logs) assertFalse(line.contains(secret), line);
+        for (String line : logs) assertFalse(line.contains(internalUrl), line);
     }
 
-    private void assertProviderFailure(String secret, RuntimeException failure) {
+    @Test
+    void mcpTransportFailureReturnsTheStandardSanitizedUnavailableError() {
+        String bearer = "mcp-sensitive-token";
+        String mcpUrl = "http://127.0.0.1:9/internal/mcp";
+        String providerUrl = "https://provider.internal.example/v1";
+        AiChatService service = new AiChatService();
+        service.config = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama",
+                "AI_BASE_URL", "https://provider.example.test/v1", "AI_MODEL", "model",
+                "MCP_SERVER_URL", mcpUrl));
+        service.mcp = McpFixtures.mcpService();
+        service.guidance = emptyGuidance();
+        service.modelFactory = c -> new CapturingModel();
+
+        ApiException error = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, bearer,
+                new AiChatRequest("Question", null)));
+
+        assertEquals(503, error.getStatus());
+        assertEquals("AI_UNAVAILABLE", error.getCode());
+        assertFalse(error.getMessage().contains(bearer));
+        assertFalse(error.getMessage().contains(mcpUrl));
+        assertFalse(error.getMessage().contains(providerUrl));
+        assertFalse(error.getMessage().contains("Exception"));
+    }
+
+    private void assertProviderFailure(String secret, String internalUrl, RuntimeException failure) {
         AiChatService service = new AiChatService();
         service.config = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama",
                 "AI_BASE_URL", "http://127.0.0.1:9", "AI_MODEL", "llama3.2", "MCP_SERVER_URL", url));
@@ -332,6 +378,8 @@ class McpLangChain4jInteropTest {
         assertEquals(503, error.getStatus());
         assertEquals("AI_UNAVAILABLE", error.getCode());
         assertFalse(error.getMessage().contains(secret));
+        assertFalse(error.getMessage().contains(internalUrl));
+        assertFalse(error.getMessage().contains("provider.stack.Trace"));
         assertEquals(historyBefore, conversation.memory().messages(), "a failed turn must not corrupt prior history");
     }
 

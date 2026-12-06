@@ -178,8 +178,6 @@ public class AiChatService {
                 return new AiChatResponse(answer, List.copyOf(tools), List.copyOf(sources), mode,
                         conversation.id(), List.copyOf(sourceReferences));
             }
-        } catch (ApiException e) {
-            throw e;
         } catch (Exception e) {
             throw unavailable(e.getClass().getSimpleName());
         }

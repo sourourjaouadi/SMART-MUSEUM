@@ -15,6 +15,7 @@ import tn.supcom.museum.api.mcp.McpFixtures;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -62,6 +63,11 @@ class AiChatServiceTest {
         assertEquals(List.of("listMyZones", "getLatestMeasurements", "searchApprovedGuidance"), r.toolsUsed);
         assertTrue(r.sources.contains("Guide température et humidité relative"), r.sources.toString());
         assertTrue(r.sourceReferences.stream().anyMatch(hit -> hit.reference().startsWith("Source")));
+        assertNotNull(r.answer);
+        assertNotNull(r.toolsUsed);
+        assertNotNull(r.sources);
+        assertNotNull(r.sourceReferences);
+        assertNotNull(r.mode);
         assertNotNull(r.conversationId);
         assertTrue(r.conversationId.matches("[A-Za-z0-9_-]{1,64}"));
     }
@@ -137,6 +143,63 @@ class AiChatServiceTest {
         assertEquals(503, e.getStatus());
         assertEquals("AI_UNAVAILABLE", e.getCode());
         assertEquals(503, assertThrows(ApiException.class, () -> service(Map.of("AI_MODE", "gpt")).chat(McpFixtures.ADMIN, "t", new AiChatRequest("ok", null))).getStatus());
+    }
+
+    @Test
+    void invalidInputUsesTheStandardClientErrorAndNeverStartsRetrievalOrModel() {
+        AiChatService service = service(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama",
+                "AI_BASE_URL", "http://localhost:11434", "AI_MODEL", "llama3.2",
+                "MCP_SERVER_URL", "http://localhost:8080/api/mcp"));
+        AtomicInteger retrievalCalls = new AtomicInteger();
+        AtomicInteger modelCalls = new AtomicInteger();
+        service.guidance = new GuidanceIndex(service.config) {
+            @Override public List<Hit> search(String query, int k) {
+                retrievalCalls.incrementAndGet();
+                return List.of();
+            }
+        };
+        service.modelFactory = config -> {
+            modelCalls.incrementAndGet();
+            return new McpLangChain4jInteropTest.CapturingModel();
+        };
+
+        List<AiChatRequest> invalidRequests = List.of(
+                new AiChatRequest(null, null),
+                new AiChatRequest("  ", null),
+                new AiChatRequest("x".repeat(1001), null),
+                new AiChatRequest("valid message", "bad id!"));
+        for (AiChatRequest request : invalidRequests) {
+            ApiException error = assertThrows(ApiException.class,
+                    () -> service.chat(McpFixtures.CLIENT_SALLE_01, "token", request));
+            assertEquals(400, error.getStatus());
+            assertEquals("INVALID_SCHEMA", error.getCode());
+            assertNotNull(error.getMessage());
+        }
+
+        AiChatResource resource = new AiChatResource();
+        ApiException missingBody = assertThrows(ApiException.class, () -> resource.chat(null, null, null));
+        assertEquals(400, missingBody.getStatus());
+        assertEquals("INVALID_SCHEMA", missingBody.getCode());
+
+        ConversationStore.Conversation anotherUsersConversation = service.conversations.create("another-user");
+        ApiException unknown = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("valid message", "unknown-id")));
+        ApiException unauthorized = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("valid message", anotherUsersConversation.id())));
+        assertEquals(404, unknown.getStatus());
+        assertEquals("NOT_FOUND", unknown.getCode());
+        assertEquals(unknown.getMessage(), unauthorized.getMessage());
+
+        AdjustableClock clock = new AdjustableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        service.conversations = new ConversationStore(10, Duration.ofMinutes(30), 10, clock);
+        ConversationStore.Conversation expired = service.conversations.create(McpFixtures.CLIENT_SALLE_01.userId());
+        clock.advance(Duration.ofMinutes(31));
+        ApiException expiredError = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("valid message", expired.id())));
+        assertEquals(404, expiredError.getStatus());
+        assertEquals(unknown.getMessage(), expiredError.getMessage());
+        assertEquals(0, retrievalCalls.get());
+        assertEquals(0, modelCalls.get());
     }
 
     // 7. the API key never reaches the logs ------------------------------------------------------------
