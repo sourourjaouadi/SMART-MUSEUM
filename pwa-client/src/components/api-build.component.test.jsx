@@ -12,6 +12,7 @@ vi.mock('../services/api.js', () => ({
 vi.mock('../services/dataSource.js', async (importOriginal) => ({
   ...(await importOriginal()),
   getZoneData: vi.fn(),
+  listAssistantConversations: vi.fn(async () => []),
 }));
 
 const session = {

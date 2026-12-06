@@ -5,6 +5,8 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const VALID_SOURCES = new Set(['real', 'simulated']);
 const VALID_QUALITY_VALUES = new Set(['good', 'uncertain', 'bad']);
 const SAFE_BACKEND_ERROR_CODE = /^[A-Z0-9_]{1,64}$/;
+const VALID_ASSISTANT_ROLES = new Set(['user', 'assistant']);
+const CONVERSATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 export class ApiError extends Error {
   constructor(message, { code, status, cause, backendError } = {}) {
@@ -288,6 +290,8 @@ export function createApiClient({
         );
       }
 
+      if (response.status === 204) return null;
+
       let responseText;
       try {
         responseText = await response.text();
@@ -424,6 +428,30 @@ export function createApiClient({
       );
     },
 
+    async listAssistantConversations(options = {}) {
+      return validateConversationList(
+        await getJson('/api/ai/conversations', options),
+      );
+    },
+
+    async getAssistantConversation(conversationId, options = {}) {
+      if (typeof conversationId !== 'string' || !CONVERSATION_ID_PATTERN.test(conversationId)) {
+        throw new TypeError('conversationId must be a valid conversation identifier.');
+      }
+      const path = `/api/ai/conversations/${encodeURIComponent(conversationId)}`;
+      return validateConversationDetail(await getJson(path, options), path);
+    },
+
+    async deleteAssistantConversation(conversationId, options = {}) {
+      if (typeof conversationId !== 'string' || !CONVERSATION_ID_PATTERN.test(conversationId)) {
+        throw new TypeError('conversationId must be a valid conversation identifier.');
+      }
+      await requestJson(`/api/ai/conversations/${encodeURIComponent(conversationId)}`, {
+        ...options,
+        method: 'DELETE',
+      });
+    },
+
     /** Conservation assistant (POST /api/ai/chat): read-only decision support through MCP tools. */
     async askAssistant(message, conversationId, options = {}) {
       if (typeof message !== 'string' || message.trim().length < 1 || message.trim().length > 1000) {
@@ -444,6 +472,18 @@ const ASSISTANT_MODES = new Set(['ollama', 'openai', 'mock']);
 
 function validateAssistantResponse(payload) {
   const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
+  const sourceReferences = payload?.sourceReferences ?? [];
+  const validSourceReferences = Array.isArray(sourceReferences) && sourceReferences.every(
+    (source) =>
+      source &&
+      typeof source === 'object' &&
+      !Array.isArray(source) &&
+      typeof source.title === 'string' &&
+      typeof source.reference === 'string' &&
+      typeof source.text === 'string' &&
+      typeof source.score === 'number' &&
+      Number.isFinite(source.score),
+  );
   if (
     !payload ||
     typeof payload !== 'object' ||
@@ -451,9 +491,68 @@ function validateAssistantResponse(payload) {
     !isStringList(payload.toolsUsed) ||
     !isStringList(payload.sources) ||
     !ASSISTANT_MODES.has(payload.mode) ||
-    (payload.conversationId != null && typeof payload.conversationId !== 'string')
+    typeof payload.conversationId !== 'string' ||
+    !CONVERSATION_ID_PATTERN.test(payload.conversationId) ||
+    !validSourceReferences
   ) {
     throw new ApiError('POST /api/ai/chat returned an invalid response.', {
+      code: 'INVALID_RESPONSE',
+    });
+  }
+  return { ...payload, sourceReferences };
+}
+
+function validateConversationSummary(conversation, index) {
+  if (
+    !conversation ||
+    typeof conversation !== 'object' ||
+    Array.isArray(conversation) ||
+    typeof conversation.conversationId !== 'string' ||
+    !CONVERSATION_ID_PATTERN.test(conversation.conversationId) ||
+    typeof conversation.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(conversation.createdAt)) ||
+    typeof conversation.lastActivity !== 'string' ||
+    !Number.isFinite(Date.parse(conversation.lastActivity))
+  ) {
+    throw new ApiError(
+      `GET /api/ai/conversations returned an invalid conversation at index ${index}.`,
+      { code: 'INVALID_RESPONSE' },
+    );
+  }
+  return conversation;
+}
+
+function validateConversationList(payload) {
+  if (!Array.isArray(payload)) {
+    throw new ApiError('GET /api/ai/conversations returned an invalid response.', {
+      code: 'INVALID_RESPONSE',
+    });
+  }
+  return payload.map(validateConversationSummary);
+}
+
+function validateConversationDetail(payload, endpoint) {
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload) ||
+    typeof payload.conversationId !== 'string' ||
+    !CONVERSATION_ID_PATTERN.test(payload.conversationId) ||
+    typeof payload.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(payload.createdAt)) ||
+    typeof payload.lastActivity !== 'string' ||
+    !Number.isFinite(Date.parse(payload.lastActivity)) ||
+    !Array.isArray(payload.messages) ||
+    payload.messages.some(
+      (message) =>
+        !message ||
+        typeof message !== 'object' ||
+        Array.isArray(message) ||
+        !VALID_ASSISTANT_ROLES.has(message.role) ||
+        typeof message.content !== 'string',
+    )
+  ) {
+    throw new ApiError(`${endpoint} returned an invalid conversation response.`, {
       code: 'INVALID_RESPONSE',
     });
   }
@@ -471,3 +570,9 @@ export const getLatestMeasurements = (...args) =>
   apiClient.getLatestMeasurements(...args);
 export const getMeasurements = (...args) => apiClient.getMeasurements(...args);
 export const askAssistant = (...args) => apiClient.askAssistant(...args);
+export const listAssistantConversations = (...args) =>
+  apiClient.listAssistantConversations(...args);
+export const getAssistantConversation = (...args) =>
+  apiClient.getAssistantConversation(...args);
+export const deleteAssistantConversation = (...args) =>
+  apiClient.deleteAssistantConversation(...args);

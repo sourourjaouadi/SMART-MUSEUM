@@ -4,8 +4,13 @@
  * Date    : 2026-12-04
  * Version : 1.0
  */
-import { useState } from 'react';
-import { askAssistant as defaultAsk } from '../services/dataSource.js';
+import { useEffect, useState } from 'react';
+import {
+  askAssistant as defaultAsk,
+  deleteAssistantConversation as defaultDeleteConversation,
+  getAssistantConversation as defaultGetConversation,
+  listAssistantConversations as defaultListConversations,
+} from '../services/dataSource.js';
 
 const MAX_LENGTH = 1000;
 const SECTION_TITLES = ['Mesures observées', 'Recommandations'];
@@ -28,21 +33,102 @@ export function splitAnswer(answer) {
   return sections;
 }
 
-function errorMessage(error) {
+function errorMessage(error, context = 'chat') {
+  if (error?.status === 404) {
+    return 'Cette conversation est introuvable ou a expiré. Actualisez la liste et réessayez.';
+  }
+  if (error?.status === 409) {
+    return 'Cette conversation traite déjà une demande. Réessayez dans un instant.';
+  }
   if (error?.status === 503) {
-    return 'Assistant indisponible : le modèle ne répond pas pour le moment. Réessayez plus tard.';
+    return context === 'history'
+      ? 'L’historique est temporairement indisponible. Réessayez plus tard.'
+      : 'Assistant indisponible : le modèle ne répond pas pour le moment. Réessayez plus tard.';
   }
   if (error?.status === 401) return 'Votre session a expiré. Reconnectez-vous.';
   if (error?.status === 400) return 'La question n’a pas été acceptée (1 à 1000 caractères).';
-  return 'La question n’a pas pu être envoyée. Vérifiez la connexion et réessayez.';
+  return context === 'history'
+    ? 'L’historique n’a pas pu être chargé. Vérifiez la connexion et réessayez.'
+    : 'La question n’a pas pu être envoyée. Vérifiez la connexion et réessayez.';
 }
 
-export default function AssistantPanel({ mode, ask = defaultAsk }) {
+function restoredMessages(messages) {
+  return messages.map((message) =>
+    message.role === 'user'
+      ? { role: 'user', text: message.content }
+      : {
+        role: 'assistant',
+        answer: message.content,
+        toolsUsed: [],
+        sources: [],
+        sourceReferences: [],
+      },
+  );
+}
+
+function conversationLabel(conversation) {
+  const date = new Date(conversation.lastActivity);
+  return `${conversation.conversationId.slice(0, 8)} · ${
+    Number.isFinite(date.getTime()) ? date.toLocaleString() : 'date inconnue'
+  }`;
+}
+
+export default function AssistantPanel({
+  mode,
+  session = null,
+  ask = defaultAsk,
+  listConversations = defaultListConversations,
+  getConversation = defaultGetConversation,
+  deleteConversation = defaultDeleteConversation,
+}) {
   const [question, setQuestion] = useState('');
   const [history, setHistory] = useState([]);
   const [conversationId, setConversationId] = useState();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [conversations, setConversations] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
+  const hasSession = Boolean(session?.accessToken);
+
+  useEffect(() => {
+    let active = true;
+    setHistory([]);
+    setConversationId(undefined);
+    setError(null);
+    setHistoryError(null);
+
+    if (mode !== 'api' || !hasSession) {
+      setConversations([]);
+      setHistoryLoading(false);
+      return () => { active = false; };
+    }
+
+    setHistoryLoading(true);
+    listConversations({ mode })
+      .then((items) => {
+        if (active) setConversations(items);
+      })
+      .catch((caught) => {
+        if (active) setHistoryError(errorMessage(caught, 'history'));
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [mode, listConversations, hasSession]);
+
+  async function refreshConversations() {
+    if (mode !== 'api' || !hasSession) return;
+    try {
+      setConversations(await listConversations({ mode }));
+      setHistoryError(null);
+    } catch (caught) {
+      setHistoryError(errorMessage(caught, 'history'));
+    }
+  }
 
   async function send(event) {
     event.preventDefault();
@@ -55,11 +141,61 @@ export default function AssistantPanel({ mode, ask = defaultAsk }) {
     try {
       const reply = await ask(message, { mode, conversationId });
       if (reply.conversationId) setConversationId(reply.conversationId);
-      setHistory((items) => [...items, { role: 'assistant', ...reply }]);
+      setHistory((items) => [...items, {
+        role: 'assistant',
+        ...reply,
+        toolsUsed: Array.isArray(reply.toolsUsed) ? reply.toolsUsed : [],
+        sources: Array.isArray(reply.sources) ? reply.sources : [],
+        sourceReferences: Array.isArray(reply.sourceReferences) ? reply.sourceReferences : [],
+      }]);
+      if (mode === 'api' && !conversationId) void refreshConversations();
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function openConversation(id) {
+    if (historyLoading || loading) return;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const detail = await getConversation(id, { mode });
+      setConversationId(detail.conversationId);
+      setHistory(restoredMessages(detail.messages));
+      setError(null);
+    } catch (caught) {
+      setHistoryError(errorMessage(caught, 'history'));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  function startNewConversation() {
+    if (loading || historyLoading) return;
+    setConversationId(undefined);
+    setHistory([]);
+    setQuestion('');
+    setError(null);
+    setHistoryError(null);
+  }
+
+  async function removeConversation(id) {
+    if (deletingId || historyLoading || loading) return;
+    setDeletingId(id);
+    setHistoryError(null);
+    try {
+      await deleteConversation(id, { mode });
+      setConversations((items) => items.filter((item) => item.conversationId !== id));
+      if (conversationId === id) {
+        setConversationId(undefined);
+        setHistory([]);
+      }
+    } catch (caught) {
+      setHistoryError(errorMessage(caught, 'history'));
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -77,52 +213,128 @@ export default function AssistantPanel({ mode, ask = defaultAsk }) {
         Aide à la décision — ne remplace pas l’avis du conservateur.
       </p>
 
-      <ol className="assistant-panel__history" aria-live="polite" aria-label="Conversation">
-        {history.map((item, index) => (
-          <li key={index} className={`assistant-message assistant-message--${item.role}`}>
-            {item.role === 'user' ? (
-              <p><strong>Vous :</strong> {item.text}</p>
-            ) : (
-              <div>
-                {splitAnswer(item.answer).map((section, i) => (
-                  <div key={i} className="assistant-message__section">
-                    {section.title && <h3>{section.title}</h3>}
-                    <ul>
-                      {section.lines.map((line, j) => <li key={j}>{line}</li>)}
-                    </ul>
-                  </div>
-                ))}
-                <p className="assistant-message__meta">
-                  {item.toolsUsed.length > 0 && <>Outils utilisés : {item.toolsUsed.join(', ')}</>}
-                  {item.sources.length > 0 && <><br />Sources : {item.sources.join(' ; ')}</>}
-                  {item.mode === 'mock' && <><br />Mode démonstration</>}
-                </p>
-              </div>
+      <div className={`assistant-panel__workspace${mode === 'api' ? ' assistant-panel__workspace--with-history' : ''}`}>
+        {mode === 'api' && (
+          <aside className="assistant-panel__conversations" aria-label="Historique des conversations">
+            <div className="assistant-panel__conversation-heading">
+              <h3>Conversations</h3>
+              <button type="button" onClick={startNewConversation} disabled={loading || historyLoading}>
+                Nouvelle
+              </button>
+            </div>
+            {historyLoading && <p role="status">Chargement de l’historique…</p>}
+            {!historyLoading && conversations.length === 0 && (
+              <p className="assistant-panel__empty">
+                {hasSession
+                  ? 'Aucune conversation enregistrée.'
+                  : 'Connectez-vous pour consulter vos conversations enregistrées.'}
+              </p>
             )}
-          </li>
-        ))}
-      </ol>
+            {conversations.length > 0 && (
+              <ul className="assistant-panel__conversation-list">
+                {conversations.map((conversation) => (
+                  <li key={conversation.conversationId}>
+                    <button
+                      type="button"
+                      className="assistant-panel__conversation-select"
+                      aria-pressed={conversationId === conversation.conversationId}
+                      disabled={historyLoading || loading}
+                      onClick={() => openConversation(conversation.conversationId)}
+                    >
+                      {conversationLabel(conversation)}
+                    </button>
+                    <button
+                      type="button"
+                      className="assistant-panel__conversation-delete"
+                      aria-label={`Supprimer la conversation ${conversation.conversationId}`}
+                      disabled={Boolean(deletingId) || historyLoading || loading}
+                      onClick={() => removeConversation(conversation.conversationId)}
+                    >
+                      {deletingId === conversation.conversationId ? '…' : 'Supprimer'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {historyError && <p className="assistant-panel__error" role="alert">{historyError}</p>}
+          </aside>
+        )}
 
-      {loading && <p className="assistant-panel__status" role="status">L’assistant consulte les mesures…</p>}
-      {error && <p className="assistant-panel__error" role="alert">{error}</p>}
+        <div className="assistant-panel__chat">
+          <div className="assistant-panel__chat-heading">
+            <h3>{conversationId ? 'Conversation en cours' : 'Nouvelle conversation'}</h3>
+            {mode !== 'api' && history.length > 0 && (
+                <button type="button" onClick={startNewConversation} disabled={loading || historyLoading}>
+                  Nouvelle
+                </button>
+            )}
+          </div>
+          {history.length === 0 && !historyLoading && (
+            <p className="assistant-panel__empty">Posez une question pour commencer la conversation.</p>
+          )}
+          <ol className="assistant-panel__history" aria-live="polite" aria-label="Conversation">
+            {history.map((item, index) => (
+              <li key={index} className={`assistant-message assistant-message--${item.role}`}>
+                {item.role === 'user' ? (
+                  <p><strong>Vous :</strong> {item.text}</p>
+                ) : (
+                  <div>
+                    {splitAnswer(typeof item.answer === 'string' ? item.answer : '').map((section, i) => (
+                      <div key={i} className="assistant-message__section">
+                        {section.title && <h3>{section.title}</h3>}
+                        <ul>
+                          {section.lines.map((line, j) => <li key={j}>{line}</li>)}
+                        </ul>
+                      </div>
+                    ))}
+                    <p className="assistant-message__meta">
+                      {item.toolsUsed?.length > 0 && <>Outils utilisés : {item.toolsUsed.join(', ')}</>}
+                      {item.sources?.length > 0 && <><br />Sources : {item.sources.join(' ; ')}</>}
+                      {item.mode === 'mock' && <><br />Mode démonstration</>}
+                    </p>
+                    {item.sourceReferences?.length > 0 && (
+                      <details className="assistant-message__references">
+                        <summary>Références des sources ({item.sourceReferences.length})</summary>
+                        <ul>
+                          {item.sourceReferences.map((source, sourceIndex) => (
+                            <li key={`${source.reference}-${sourceIndex}`}>
+                              <strong>{source.title}</strong>
+                              <p>{source.reference}</p>
+                              {source.text && <p>{source.text}</p>}
+                              {Number.isFinite(source.score) && <small>Score : {source.score}</small>}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
 
-      <form className="assistant-panel__form" onSubmit={send}>
-        <label htmlFor="assistant-question">Votre question</label>
-        <textarea
-          id="assistant-question"
-          value={question}
-          maxLength={MAX_LENGTH}
-          rows={3}
-          placeholder="Exemple : comment est le climat en salle-01 et faut-il s’inquiéter ?"
-          onChange={(event) => setQuestion(event.target.value)}
-        />
-        <div className="assistant-panel__actions">
-          <span>{question.length}/{MAX_LENGTH}</span>
-          <button type="submit" disabled={loading || question.trim() === ''}>
-            {loading ? 'Envoi…' : 'Envoyer'}
-          </button>
+          {loading && <p className="assistant-panel__status" role="status">L’assistant consulte les mesures…</p>}
+          {error && <p className="assistant-panel__error" role="alert">{error}</p>}
+
+          <form className="assistant-panel__form" onSubmit={send}>
+            <label htmlFor="assistant-question">Votre question</label>
+            <textarea
+              id="assistant-question"
+              value={question}
+              maxLength={MAX_LENGTH}
+              rows={3}
+              placeholder="Exemple : comment est le climat en salle-01 et faut-il s’inquiéter ?"
+              onChange={(event) => setQuestion(event.target.value)}
+            />
+            <div className="assistant-panel__actions">
+              <span>{question.length}/{MAX_LENGTH}</span>
+              <button type="submit" disabled={loading || question.trim() === ''}>
+                {loading ? 'Envoi…' : 'Envoyer'}
+              </button>
+            </div>
+          </form>
         </div>
-      </form>
+      </div>
     </section>
   );
 }

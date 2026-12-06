@@ -15,7 +15,20 @@ function jsonResponse(payload, { status = 200 } = {}) {
   return { ok: status >= 200 && status < 300, status, statusText: 'OK', async text() { return JSON.stringify(payload); } };
 }
 
-const reply = { answer: 'Mesures observées\n- ok', toolsUsed: ['getLatestMeasurements'], sources: [], mode: 'ollama', conversationId: 'c1' };
+const reference = {
+  title: 'Guide conservation',
+  reference: 'Source : équipe de conservation',
+  text: 'Maintenir une humidité stable.',
+  score: 0.9,
+};
+const reply = {
+  answer: 'Mesures observées\n- ok',
+  toolsUsed: ['getLatestMeasurements'],
+  sources: ['Guide conservation'],
+  sourceReferences: [reference],
+  mode: 'ollama',
+  conversationId: 'c1',
+};
 
 test('askAssistant posts the question with the bearer token to /api/ai/chat', async () => {
   saveSession({
@@ -31,11 +44,89 @@ test('askAssistant posts the question with the bearer token to /api/ai/chat', as
   });
   const result = await client.askAssistant('  Climat en salle-01 ?  ', 'c1');
   assert.equal(result.mode, 'ollama');
+  assert.deepEqual(result.sourceReferences, [reference]);
   assert.equal(requests[0].url, 'https://api.example.org/api/ai/chat');
   assert.equal(requests[0].init.method, 'POST');
   assert.equal(requests[0].init.headers.Authorization, 'Bearer jwt-1');
   assert.deepEqual(JSON.parse(requests[0].init.body), { message: 'Climat en salle-01 ?', conversationId: 'c1' });
   clearSession();
+});
+
+test('lists, retrieves and deletes authenticated conversations through the API contract', async () => {
+  clearSession();
+  saveSession({
+    accessToken: 'jwt-history',
+    tokenType: 'Bearer',
+    expiresIn: 900,
+    user: { userId: 'u', name: 'Client', email: 'client@example.org', role: 'CLIENT', status: 'active', zoneIds: [] },
+  });
+  const summary = {
+    conversationId: 'conversation-42',
+    createdAt: '2026-12-06T10:00:00Z',
+    lastActivity: '2026-12-06T10:04:00Z',
+  };
+  const detail = {
+    ...summary,
+    messages: [
+      { role: 'user', content: 'Question ?' },
+      { role: 'assistant', content: 'Réponse.' },
+    ],
+  };
+  const requests = [];
+  const client = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      if (init.method === 'DELETE') {
+        return { ok: true, status: 204, statusText: 'No Content', async text() { return ''; } };
+      }
+      return jsonResponse(url.endsWith('/conversation-42') ? detail : [summary]);
+    },
+  });
+
+  assert.deepEqual(await client.listAssistantConversations(), [summary]);
+  assert.deepEqual(await client.getAssistantConversation('conversation-42'), detail);
+  await client.deleteAssistantConversation('conversation-42');
+  assert.deepEqual(requests.map(({ init }) => init.method), ['GET', 'GET', 'DELETE']);
+  assert.ok(requests.every(({ init }) => init.headers.Authorization === 'Bearer jwt-history'));
+  assert.deepEqual(requests.map(({ url }) => new URL(url).pathname), [
+    '/api/ai/conversations',
+    '/api/ai/conversations/conversation-42',
+    '/api/ai/conversations/conversation-42',
+  ]);
+  clearSession();
+});
+
+test('rejects malformed conversation histories and clears an expired authenticated session', async () => {
+  const invalidDetailClient = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async () => jsonResponse({
+      conversationId: 'c1',
+      createdAt: 'not-a-date',
+      lastActivity: '2026-12-06T10:04:00Z',
+      messages: [{ role: 'system', content: 'hidden' }],
+    }),
+  });
+  await assert.rejects(invalidDetailClient.getAssistantConversation('c1'), {
+    code: 'INVALID_RESPONSE',
+  });
+
+  clearSession();
+  saveSession({
+    accessToken: 'expired-history-jwt',
+    tokenType: 'Bearer',
+    expiresIn: 900,
+    user: { userId: 'u', name: 'Client', email: 'client@example.org', role: 'CLIENT', status: 'active', zoneIds: [] },
+  });
+  const unauthorizedClient = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async () => jsonResponse(
+      { error: 'UNAUTHORIZED', message: 'Invalid or expired access token' },
+      { status: 401 },
+    ),
+  });
+  await assert.rejects(unauthorizedClient.listAssistantConversations(), { status: 401 });
+  assert.equal(sessionStorage.getItem('smart-museum.client.session'), null);
 });
 
 test('askAssistant rejects invalid questions and responses, and keeps the 503 status', async () => {

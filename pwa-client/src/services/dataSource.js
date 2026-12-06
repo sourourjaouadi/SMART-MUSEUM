@@ -1,9 +1,12 @@
 import {
   askAssistant as askApiAssistant,
+  deleteAssistantConversation as deleteApiAssistantConversation,
+  getAssistantConversation as getApiAssistantConversation,
   getDevices as getApiDevices,
   getLatestMeasurements as getApiLatestMeasurements,
   getMeasurements as getApiMeasurements,
   getZones as getApiZones,
+  listAssistantConversations as listApiAssistantConversations,
 } from './api.js';
 import { MOCK_DATA as DEMO_DATA } from './mockData.js';
 
@@ -173,4 +176,32 @@ export async function askAssistant(message, { mode = DEFAULT_DATA_MODE, conversa
     throw new TypeError(`Unsupported data mode: ${mode}`);
   }
   return askApiAssistant(message, conversationId, { signal });
+}
+
+export async function listAssistantConversations({ mode = DEFAULT_DATA_MODE, signal } = {}) {
+  if (mode === DATA_MODES.MOCK) return [];
+  if (mode !== DATA_MODES.API) {
+    throw new TypeError(`Unsupported data mode: ${mode}`);
+  }
+  return listApiAssistantConversations({ signal });
+}
+
+export async function getAssistantConversation(
+  conversationId,
+  { mode = DEFAULT_DATA_MODE, signal } = {},
+) {
+  if (mode !== DATA_MODES.API) {
+    throw new TypeError('Saved conversations are available only in live API mode.');
+  }
+  return getApiAssistantConversation(conversationId, { signal });
+}
+
+export async function deleteAssistantConversation(
+  conversationId,
+  { mode = DEFAULT_DATA_MODE, signal } = {},
+) {
+  if (mode !== DATA_MODES.API) {
+    throw new TypeError('Saved conversations are available only in live API mode.');
+  }
+  return deleteApiAssistantConversation(conversationId, { signal });
 }

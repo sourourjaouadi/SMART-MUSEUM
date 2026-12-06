@@ -5,7 +5,7 @@
  * Version : 1.0
  */
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AssistantPanel, { splitAnswer } from './AssistantPanel.jsx';
 import { askAssistant, MOCK_ASSISTANT_ANSWER } from '../services/dataSource.js';
@@ -52,6 +52,122 @@ describe('AssistantPanel', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/^Assistant indisponible/);
     expect(calls[0]).toEqual({ mode: 'api', conversationId: undefined });
     expect(calls[1]).toEqual({ mode: 'api', conversationId: 'conv-42' });
+  });
+
+  it('creates and continues API conversations, resets to new, and renders source references', async () => {
+    const calls = [];
+    const listConversations = vi.fn(async () => []);
+    const askApi = vi.fn(async (message, options) => {
+      calls.push({ message, options });
+      return {
+        answer: 'Mesures observées\n- 21 °C\nRecommandations\n- Vérifier le capteur.',
+        conversationId: 'conv-42',
+        mode: 'ollama',
+        toolsUsed: ['getLatestMeasurements'],
+        sources: ['Guide conservation'],
+        sourceReferences: [{
+          title: 'Guide conservation',
+          reference: 'Source : équipe de conservation',
+          text: 'Maintenir une humidité stable.',
+          score: 0.9,
+        }],
+      };
+    });
+    render(
+      <AssistantPanel
+        mode="api"
+        session={{ accessToken: 'jwt' }}
+        ask={askApi}
+        listConversations={listConversations}
+      />,
+    );
+    await screen.findByText('Aucune conversation enregistrée.');
+
+    ask('Première question');
+    expect(await screen.findByText('21 °C')).toBeTruthy();
+    expect(screen.getByText(/Sources : Guide conservation/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Références des sources (1)'));
+    expect(screen.getByText('Source : équipe de conservation')).toBeTruthy();
+    expect(screen.getByText('Maintenir une humidité stable.')).toBeTruthy();
+
+    ask('Question de suivi');
+    await screen.findByText('Question de suivi');
+    expect(calls.map(({ options }) => options)).toEqual([
+      { mode: 'api', conversationId: undefined },
+      { mode: 'api', conversationId: 'conv-42' },
+    ]);
+    await waitFor(() => expect(listConversations).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Nouvelle' }));
+    expect(screen.getByRole('heading', { name: 'Nouvelle conversation' })).toBeTruthy();
+    expect(screen.queryByText('Première question')).toBeNull();
+  });
+
+  it('loads and deletes saved conversations through the API callbacks', async () => {
+    const listConversations = vi.fn(async () => [{
+      conversationId: 'conv-42',
+      createdAt: '2026-12-06T10:00:00Z',
+      lastActivity: '2026-12-06T10:04:00Z',
+    }]);
+    const getConversation = vi.fn(async (conversationId) => ({
+      conversationId,
+      createdAt: '2026-12-06T10:00:00Z',
+      lastActivity: '2026-12-06T10:04:00Z',
+      messages: [
+        { role: 'user', content: 'Question restaurée' },
+        { role: 'assistant', content: 'Réponse restaurée' },
+      ],
+    }));
+    const deleteConversation = vi.fn(async () => {});
+    render(
+      <AssistantPanel
+        mode="api"
+        session={{ accessToken: 'jwt' }}
+        listConversations={listConversations}
+        getConversation={getConversation}
+        deleteConversation={deleteConversation}
+      />,
+    );
+    const conversation = await screen.findByRole('button', { name: /conv-42 ·/ });
+    fireEvent.click(conversation);
+    expect(await screen.findByText('Réponse restaurée')).toBeTruthy();
+    expect(getConversation).toHaveBeenCalledWith('conv-42', { mode: 'api' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Supprimer la conversation conv-42' }));
+    await waitFor(() => expect(deleteConversation).toHaveBeenCalledWith('conv-42', { mode: 'api' }));
+    await waitFor(() => expect(screen.queryByRole('button', {
+      name: 'Supprimer la conversation conv-42',
+    })).toBeNull());
+    expect(screen.getByText('Aucune conversation enregistrée.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Nouvelle conversation' })).toBeTruthy();
+  });
+
+  it('shows safe authentication and network failure messages', async () => {
+    const unauthorized = Object.assign(new Error('private backend detail'), { status: 401 });
+    const listConversations = vi.fn(async () => { throw unauthorized; });
+    const { unmount } = render(
+      <AssistantPanel
+        mode="api"
+        session={{ accessToken: 'jwt' }}
+        listConversations={listConversations}
+      />,
+    );
+    expect((await screen.findByRole('alert')).textContent).toContain('session a expiré');
+    expect(screen.getByRole('alert').textContent).not.toContain('private backend detail');
+
+    unmount();
+    render(
+      <AssistantPanel
+        mode="api"
+        session={{ accessToken: 'jwt' }}
+        listConversations={vi.fn(async () => [])}
+        ask={vi.fn(async () => { throw Object.assign(new Error('network down'), { code: 'NETWORK_ERROR' }); })}
+      />,
+    );
+    await screen.findByText('Aucune conversation enregistrée.');
+    ask('Question hors ligne');
+    expect((await screen.findByRole('alert')).textContent).toContain('Vérifiez la connexion');
+    expect(screen.getByRole('alert').textContent).not.toContain('network down');
   });
 });
 

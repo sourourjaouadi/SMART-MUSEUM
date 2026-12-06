@@ -382,7 +382,7 @@ export default function ConservationDashboard({
             mode={dataMode}
           />
 
-          <AssistantPanel mode={dataMode} />
+          <AssistantPanel mode={dataMode} session={session} />
 
           <footer className="site-footer">
             <a href="#overview">Smart Museum</a>
