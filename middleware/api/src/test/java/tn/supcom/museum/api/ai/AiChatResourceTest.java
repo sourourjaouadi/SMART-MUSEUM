@@ -2,6 +2,8 @@ package tn.supcom.museum.api.ai;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.UserMessage;
 import jakarta.json.bind.JsonbException;
 import jakarta.ws.rs.ProcessingException;
 import jakarta.ws.rs.Consumes;
@@ -185,6 +187,94 @@ class AiChatResourceTest {
                 assertError(ownedByAnotherUser, 404, "NOT_FOUND"));
     }
 
+    @Test
+    void managesOwnedConversationHistoryAcrossServiceReconstruction() throws Exception {
+        TestConversationPersistence persistence = new TestConversationPersistence();
+        AiConfig config = AiConfig.of(Map.of("AI_MODE", "mock"));
+        AiChatService firstService = service(config, persistence);
+        AiChatResponse created = firstService.chat(McpFixtures.CLIENT_SALLE_01, TOKEN,
+                new AiChatRequest("Question de conservation", null));
+        String anotherUsersId = firstService.conversations.create("another-user").id();
+
+        AiChatResource reconstructedResource = resource(service(config, persistence));
+        JsonNode detail = JSON.readTree(JSON.writeValueAsBytes(reconstructedResource.getConversation(
+                created.conversationId, security(McpFixtures.CLIENT_SALLE_01))));
+        assertEquals(created.conversationId, detail.path("conversationId").asText());
+        assertTrue(detail.path("createdAt").isTextual());
+        assertTrue(detail.path("lastActivity").isTextual());
+        assertEquals(2, detail.path("messages").size());
+        assertEquals("user", detail.path("messages").get(0).path("role").asText());
+        assertEquals("Question de conservation", detail.path("messages").get(0).path("content").asText());
+        assertEquals("assistant", detail.path("messages").get(1).path("role").asText());
+        assertFalse(detail.toString().contains("Question de l'utilisateur"));
+        assertFalse(detail.toString().contains("Extraits de guides récupérés"));
+
+        JsonNode summaries = JSON.readTree(JSON.writeValueAsBytes(
+                reconstructedResource.listConversations(security(McpFixtures.CLIENT_SALLE_01))));
+        assertEquals(1, summaries.size());
+        assertEquals(created.conversationId, summaries.get(0).path("conversationId").asText());
+        assertEquals(Set.of("conversationId", "createdAt", "lastActivity"), fieldNames(summaries.get(0)));
+
+        assertError(assertThrows(ApiException.class,
+                () -> reconstructedResource.getConversation(anotherUsersId, security(McpFixtures.CLIENT_SALLE_01))),
+                404, "NOT_FOUND");
+        assertError(assertThrows(ApiException.class,
+                () -> reconstructedResource.listConversations(security(null))), 401, "UNAUTHORIZED");
+        assertError(assertThrows(ApiException.class,
+                () -> reconstructedResource.deleteConversation(anotherUsersId,
+                        security(McpFixtures.CLIENT_SALLE_01))), 404, "NOT_FOUND");
+
+        ConversationStore.Conversation active = reconstructedResource.assistant.conversations
+                .acquire(McpFixtures.CLIENT_SALLE_01.userId(), created.conversationId).orElseThrow();
+        assertError(assertThrows(ApiException.class,
+                () -> reconstructedResource.deleteConversation(created.conversationId,
+                        security(McpFixtures.CLIENT_SALLE_01))), 409, "CONVERSATION_BUSY");
+        reconstructedResource.assistant.conversations.release(active);
+
+        try (Response deleted = reconstructedResource.deleteConversation(
+                created.conversationId, security(McpFixtures.CLIENT_SALLE_01))) {
+            assertEquals(204, deleted.getStatus());
+            assertFalse(deleted.hasEntity());
+        }
+        assertError(assertThrows(ApiException.class,
+                () -> reconstructedResource.getConversation(created.conversationId,
+                        security(McpFixtures.CLIENT_SALLE_01))), 404, "NOT_FOUND");
+        assertTrue(reconstructedResource.listConversations(security(McpFixtures.CLIENT_SALLE_01)).isEmpty());
+    }
+
+    @Test
+    void successfulResponseCollectionsSerializeAsEmptyRatherThanNull() throws Exception {
+        AiChatResponse response = new AiChatResponse(null, null, null, null, null, null);
+        JsonNode json = JSON.readTree(JSON.writeValueAsBytes(response));
+        assertEquals("", json.path("answer").asText());
+        assertEquals("", json.path("mode").asText());
+        assertEquals("", json.path("conversationId").asText());
+        assertTrue(json.path("toolsUsed").isArray());
+        assertTrue(json.path("sources").isArray());
+        assertTrue(json.path("sourceReferences").isArray());
+    }
+
+    @Test
+    void conversationHistoryDoesNotExposeLegacyGroundedPrompts() throws Exception {
+        TestConversationPersistence persistence = new TestConversationPersistence();
+        AiChatService service = service(AiConfig.of(Map.of("AI_MODE", "mock")), persistence);
+        ConversationStore.Conversation conversation =
+                service.conversations.create(McpFixtures.CLIENT_SALLE_01.userId());
+        conversation.memory().add(UserMessage.from("Question de l'utilisateur :\nQuestion ancienne\n\n"
+                + AiChatService.retrievedContextBlock(List.of(new GuidanceIndex.Hit(
+                "Guide privé", "Référence interne", "Extrait interne", 0.9)))));
+        conversation.memory().add(AiMessage.from("Réponse précédente"));
+        service.conversations.commit(conversation);
+        service.conversations.release(conversation);
+
+        JsonNode detail = JSON.readTree(JSON.writeValueAsBytes(resource(service).getConversation(
+                conversation.id(), security(McpFixtures.CLIENT_SALLE_01))));
+
+        assertEquals("Question ancienne", detail.path("messages").get(0).path("content").asText());
+        assertFalse(detail.toString().contains("Référence interne"));
+        assertFalse(detail.toString().contains("Extrait interne"));
+    }
+
     private static JsonNode assertError(ApiException error, int status, String code) throws Exception {
         try (Response response = new ApiExceptionMapper().toResponse(error)) {
             assertEquals(status, response.getStatus());
@@ -210,11 +300,15 @@ class AiChatResourceTest {
     }
 
     private static AiChatService service(AiConfig config) {
+        return service(config, new TestConversationPersistence());
+    }
+
+    private static AiChatService service(AiConfig config, TestConversationPersistence persistence) {
         AiChatService service = new AiChatService();
         service.config = config;
         service.mcp = McpFixtures.mcpService();
         service.guidance = new GuidanceIndex(config);
-        service.conversations = new ConversationStore(new TestConversationPersistence(), Clock.systemUTC());
+        service.conversations = new ConversationStore(persistence, Clock.systemUTC());
         return service;
     }
 

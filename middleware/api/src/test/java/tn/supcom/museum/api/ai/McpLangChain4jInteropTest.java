@@ -189,9 +189,13 @@ class McpLangChain4jInteropTest {
         AiChatResponse continued = service.chat(McpFixtures.CLIENT_SALLE_01, TOKEN,
                 new AiChatRequest("Peux-tu préciser ?", response.conversationId));
         assertEquals(response.conversationId, continued.conversationId);
-        assertTrue(service.conversations.find(McpFixtures.CLIENT_SALLE_01.userId(), response.conversationId)
+        List<ChatMessage> history = service.conversations.find(McpFixtures.CLIENT_SALLE_01.userId(), response.conversationId)
                 .orElseThrow().memory().messages().stream()
-                .anyMatch(m -> m instanceof UserMessage u && u.singleText().contains("Conserver les textiles")));
+                .toList();
+        assertTrue(history.stream().anyMatch(m -> m instanceof UserMessage u
+                && u.singleText().equals("Comment protéger les textiles ?")));
+        assertFalse(history.stream().anyMatch(m -> m instanceof UserMessage u
+                && u.singleText().contains("Conserver les textiles")));
     }
 
     @Test
@@ -285,7 +289,23 @@ class McpLangChain4jInteropTest {
                 || line.contains("retrieval.stack.Trace")));
     }
 
-    private AiChatService ragService(GuidanceIndex index, CapturingModel model) {
+    @Test
+    void emptyProviderAnswerIsReturnedAndPersistedAsTheSameSafeFallback() {
+        AiChatService service = ragService(emptyGuidance(), new EmptyModel());
+        AiChatResponse response = service.chat(McpFixtures.CLIENT_SALLE_01, TOKEN,
+                new AiChatRequest("Question sans réponse", null));
+
+        assertEquals("Je n'ai pas pu formuler de réponse ; reformulez votre question.", response.answer);
+        List<ChatMessage> history = service.conversations.find(McpFixtures.CLIENT_SALLE_01.userId(),
+                response.conversationId).orElseThrow().memory().messages();
+        assertEquals("Question sans réponse", history.stream().filter(UserMessage.class::isInstance)
+                .map(UserMessage.class::cast).findFirst().orElseThrow().singleText());
+        assertEquals(response.answer, history.stream().filter(AiMessage.class::isInstance)
+                .map(AiMessage.class::cast).map(AiMessage::text)
+                .filter(text -> text != null && !text.isBlank()).reduce((first, second) -> second).orElseThrow());
+    }
+
+    private AiChatService ragService(GuidanceIndex index, ChatModel model) {
         AiChatService service = newService();
         service.config = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama",
                 "AI_BASE_URL", "http://127.0.0.1:9", "AI_MODEL", "llama3.2", "MCP_SERVER_URL", url));
@@ -433,6 +453,13 @@ class McpLangChain4jInteropTest {
             request.messages().stream().filter(UserMessage.class::isInstance)
                     .map(UserMessage.class::cast).map(UserMessage::singleText).forEach(userPrompts::add);
             return ChatResponse.builder().aiMessage(AiMessage.from("Réponse générale, sans affirmation spécifique au musée.")).build();
+        }
+    }
+
+    static final class EmptyModel implements ChatModel {
+        @Override
+        public ChatResponse doChat(ChatRequest request) {
+            return ChatResponse.builder().aiMessage(AiMessage.from("")).build();
         }
     }
 }

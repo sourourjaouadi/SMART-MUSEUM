@@ -138,6 +138,50 @@ public class AiChatService {
         }
     }
 
+    public List<ConversationStore.Metadata> listConversations(AuthenticatedUser user) {
+        String userId = authenticatedUserId(user);
+        try {
+            return conversations.list(userId);
+        } catch (ConversationStore.StorageException e) {
+            throw unavailable("conversation storage");
+        }
+    }
+
+    public ConversationStore.Snapshot getConversation(AuthenticatedUser user, String conversationId) {
+        String userId = authenticatedUserId(user);
+        validateConversationId(conversationId);
+        try {
+            return conversations.snapshot(userId, conversationId)
+                    .orElseThrow(() -> ApiException.notFound("Conversation introuvable ou expirée."));
+        } catch (ConversationStore.StorageException e) {
+            throw unavailable("conversation storage");
+        }
+    }
+
+    public void deleteConversation(AuthenticatedUser user, String conversationId) {
+        String userId = authenticatedUserId(user);
+        validateConversationId(conversationId);
+        try {
+            if (!conversations.delete(userId, conversationId))
+                throw ApiException.notFound("Conversation introuvable ou expirée.");
+        } catch (ConversationStore.BusyException e) {
+            throw new ApiException(409, "CONVERSATION_BUSY", "Cette conversation traite déjà une demande.");
+        } catch (ConversationStore.StorageException e) {
+            throw unavailable("conversation storage");
+        }
+    }
+
+    private static String authenticatedUserId(AuthenticatedUser user) {
+        if (user == null || user.userId() == null || user.userId().isBlank())
+            throw ApiException.unauthorized("Authentication is required.");
+        return user.userId();
+    }
+
+    private static void validateConversationId(String conversationId) {
+        if (conversationId == null || !CONVERSATION_ID.matcher(conversationId).matches())
+            throw ApiException.badRequest("conversationId invalide (lettres, chiffres, - et _, 64 caractères au plus)");
+    }
+
     private void removeQuietly(ConversationStore.Conversation conversation) {
         try {
             conversations.remove(conversation);
@@ -203,13 +247,31 @@ public class AiChatService {
                 }
                 sourceReferences = new ArrayList<>(boundedRetrievedHits(sourceReferences));
                 sourceReferences.forEach(hit -> sources.add(hit.title()));
-                String answer = result.content() == null || result.content().isBlank()
+                boolean emptyAnswer = result.content() == null || result.content().isBlank();
+                String answer = emptyAnswer
                         ? "Je n'ai pas pu formuler de réponse ; reformulez votre question." : result.content();
+                normalizeVisibleHistory(conversation, message, answer, emptyAnswer);
                 return new AiChatResponse(answer, List.copyOf(tools), List.copyOf(sources), mode,
                         conversation.id(), List.copyOf(sourceReferences));
             }
         } catch (Exception e) {
             throw unavailable(e.getClass().getSimpleName());
+        }
+    }
+
+    private static void normalizeVisibleHistory(ConversationStore.Conversation conversation, String userMessage,
+                                                String answer, boolean emptyAnswer) {
+        synchronized (conversation.memory()) {
+            List<ChatMessage> messages = new ArrayList<>(conversation.memory().messages());
+            for (int i = messages.size() - 1; i >= 0; i--) {
+                if (messages.get(i) instanceof UserMessage) {
+                    messages.set(i, UserMessage.from(userMessage));
+                    break;
+                }
+            }
+            conversation.memory().clear();
+            messages.forEach(conversation.memory()::add);
+            if (emptyAnswer) conversation.memory().add(AiMessage.from(answer));
         }
     }
 
@@ -375,6 +437,16 @@ public class AiChatService {
             documents.add(document);
         }
         return RETRIEVED_CONTEXT_HEADER + documents + RETRIEVED_CONTEXT_FOOTER;
+    }
+
+    static String visibleUserMessage(String content) {
+        String prefix = "Question de l'utilisateur :\n";
+        if (content == null || !content.startsWith(prefix)) return content;
+        int contentStart = prefix.length();
+        int end = content.indexOf("\n\n" + RETRIEVED_CONTEXT_HEADER, contentStart);
+        if (end < 0)
+            end = content.indexOf("\n\nAucun extrait pertinent de guide approuvé n'a été récupéré.", contentStart);
+        return end < 0 ? "Question historique non disponible." : content.substring(contentStart, end);
     }
 
     private static String codePointPrefix(String text, int codePoints) {

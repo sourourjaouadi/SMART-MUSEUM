@@ -163,6 +163,64 @@ Exemples :
 Un identifiant de conversation valide mais inconnu, expiré ou appartenant à un autre utilisateur
 donne donc le même 404, sans révéler son existence ni son propriétaire.
 
+### Gestion des conversations
+
+Les trois routes exigent aussi le JWT Bearer. La liste ne retourne que les conversations actives du
+propriétaire, par activité récente (au plus 1000 entrées) :
+
+```http
+GET /api/ai/conversations
+Authorization: Bearer <JWT>
+```
+
+Réponse HTTP `200` :
+
+```json
+[
+  {
+    "conversationId": "opaque-conversation-id",
+    "createdAt": "2026-12-06T10:00:00Z",
+    "lastActivity": "2026-12-06T10:04:00Z"
+  }
+]
+```
+
+Pour lire une conversation :
+
+```http
+GET /api/ai/conversations/opaque-conversation-id
+Authorization: Bearer <JWT>
+```
+
+Réponse HTTP `200` : mêmes métadonnées et `messages`, ordonnés, limités à l'historique conservé.
+Seuls les textes des rôles `user` et `assistant` sont exposés. Les invites système, les extraits
+internes de contexte RAG et les échanges d'outils ne font pas partie de cette réponse.
+
+```json
+{
+  "conversationId": "opaque-conversation-id",
+  "createdAt": "2026-12-06T10:00:00Z",
+  "lastActivity": "2026-12-06T10:04:00Z",
+  "messages": [
+    { "role": "user", "content": "Comment est le climat en salle-01 ?" },
+    { "role": "assistant", "content": "Mesures observées\n...\nRecommandations\n..." }
+  ]
+}
+```
+
+Pour supprimer une conversation appartenant à l'utilisateur :
+
+```http
+DELETE /api/ai/conversations/opaque-conversation-id
+Authorization: Bearer <JWT>
+```
+
+Succès : HTTP `204`, sans corps. Une conversation occupée par un tour en cours renvoie
+`409 CONVERSATION_BUSY`; réessayez plus tard. Un identifiant absent, expiré ou appartenant à un autre
+utilisateur renvoie le même `404 NOT_FOUND` sur la lecture et la suppression. Les réponses d'erreur
+gardent la forme commune `{"error":"<code>","message":"<message>"}` ; `400 INVALID_SCHEMA`,
+`401 UNAUTHORIZED` et `503 AI_UNAVAILABLE` s'appliquent également à ces routes selon le cas.
+
 | `AI_MODE` | Fonctionnement |
 |---|---|
 | `mock` (défaut) | Aucun modèle et aucune configuration distante requise. Appelle réellement `listMyZones`, `getLatestMeasurements` et `searchApprovedGuidance` par le protocole MCP, en mémoire, puis formate une réponse fixe. Fonctionne sans Internet : tests, CI et plan B de la démo. Une salle citée dans la question et non autorisée produit un refus expliqué. |

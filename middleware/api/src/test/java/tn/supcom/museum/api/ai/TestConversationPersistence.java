@@ -3,6 +3,7 @@ package tn.supcom.museum.api.ai;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -63,6 +64,18 @@ final class TestConversationPersistence implements ConversationStore.Persistence
         ConversationStore.StoredConversation document = documents.get(id);
         return document == null || !document.userId().equals(userId)
                 ? Optional.empty() : Optional.of(document);
+    }
+
+    @Override
+    public synchronized List<ConversationStore.StoredConversation> list(
+            String userId, Instant now, Duration ttl, int limit) {
+        checkAvailable();
+        expire(now, ttl);
+        return documents.values().stream()
+                .filter(document -> document.userId().equals(userId))
+                .sorted(Comparator.comparing(ConversationStore.StoredConversation::lastActivity).reversed())
+                .limit(limit)
+                .toList();
     }
 
     @Override

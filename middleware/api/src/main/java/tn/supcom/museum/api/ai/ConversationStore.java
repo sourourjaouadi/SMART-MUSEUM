@@ -33,6 +33,8 @@ public class ConversationStore {
 
     record StoredConversation(String id, String userId, Instant createdAt, Instant lastActivity,
                               String messagesJson, String lockToken) { }
+    record Metadata(String id, Instant createdAt, Instant lastActivity) { }
+    record Snapshot(Metadata metadata, List<ChatMessage> messages) { }
 
     static class StorageException extends RuntimeException {
         StorageException(String message) { super(message); }
@@ -53,6 +55,7 @@ public class ConversationStore {
         Optional<StoredConversation> acquire(String userId, String id, String lockToken,
                                              Instant now, Instant lockUntil, Duration ttl);
         Optional<StoredConversation> read(String userId, String id, Instant now, Duration ttl);
+        List<StoredConversation> list(String userId, Instant now, Duration ttl, int limit);
         void save(String userId, String id, String lockToken, String messagesJson,
                   Instant now, Instant lockUntil);
         void release(String userId, String id, String lockToken);
@@ -101,6 +104,37 @@ public class ConversationStore {
         if (blank(userId) || blank(conversationId)) return Optional.empty();
         return persistence.read(userId, conversationId, clock.instant(), TTL)
                 .map(stored -> conversation(stored, null));
+    }
+
+    public List<Metadata> list(String userId) {
+        requireUser(userId);
+        return persistence.list(userId, clock.instant(), TTL, MAX_CONVERSATIONS).stream()
+                .map(stored -> new Metadata(stored.id(), stored.createdAt(), stored.lastActivity()))
+                .toList();
+    }
+
+    public Optional<Snapshot> snapshot(String userId, String conversationId) {
+        if (blank(userId) || blank(conversationId)) return Optional.empty();
+        return persistence.read(userId, conversationId, clock.instant(), TTL)
+                .map(stored -> {
+                    Conversation restored = conversation(stored, null);
+                    return new Snapshot(new Metadata(stored.id(), stored.createdAt(), stored.lastActivity()),
+                            List.copyOf(restored.memory().messages()));
+                });
+    }
+
+    public boolean delete(String userId, String conversationId) {
+        Optional<Conversation> claimed = acquire(userId, conversationId);
+        if (claimed.isEmpty()) return false;
+        Conversation conversation = claimed.get();
+        boolean removed = false;
+        try {
+            remove(conversation);
+            removed = true;
+            return true;
+        } finally {
+            if (!removed) release(conversation);
+        }
     }
 
     public void commit(Conversation conversation) {

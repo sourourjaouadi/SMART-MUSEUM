@@ -105,6 +105,23 @@ class MongoConversationPersistenceIntegrationTest {
     }
 
     @Test
+    void listsOnlyOwnedConversationsAndDeletesOnlyTheOwnedConversation() {
+        ConversationStore.Conversation owned = firstStore.create("owner");
+        firstStore.commit(owned);
+        firstStore.release(owned);
+        ConversationStore.Conversation privateToAnotherUser = firstStore.create("other-owner");
+        firstStore.commit(privateToAnotherUser);
+        firstStore.release(privateToAnotherUser);
+
+        assertEquals(1, secondStore.list("owner").size());
+        assertEquals(owned.id(), secondStore.list("owner").getFirst().id());
+        assertFalse(secondStore.delete("owner", privateToAnotherUser.id()));
+        assertTrue(secondStore.find("other-owner", privateToAnotherUser.id()).isPresent());
+        assertTrue(secondStore.delete("owner", owned.id()));
+        assertTrue(secondStore.find("owner", owned.id()).isEmpty());
+    }
+
+    @Test
     void enforcesExpirationAndTenMessageHistoryLimitAcrossInstances() {
         ConversationStore.Conversation created = firstStore.create("owner");
         for (int i = 0; i < 12; i++) created.memory().add(UserMessage.from("message-" + i));

@@ -21,6 +21,8 @@ import org.bson.Document;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -129,6 +131,22 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
             Document document = collection().find(and(eq("_id", id), eq("kind", KIND), eq("userId", userId),
                     gt("lastActivity", Date.from(now.minus(ttl))))).first();
             return document == null ? java.util.Optional.empty() : java.util.Optional.of(stored(document));
+        } catch (RuntimeException e) {
+            throw unavailable(e);
+        }
+    }
+
+    @Override
+    public List<ConversationStore.StoredConversation> list(
+            String userId, Instant now, Duration ttl, int limit) {
+        try {
+            List<ConversationStore.StoredConversation> result = new ArrayList<>();
+            collection().find(and(eq("kind", KIND), eq("userId", userId),
+                            gt("lastActivity", Date.from(now.minus(ttl)))))
+                    .sort(new Document("lastActivity", -1))
+                    .limit(limit)
+                    .forEach(document -> result.add(stored(document)));
+            return List.copyOf(result);
         } catch (RuntimeException e) {
             throw unavailable(e);
         }
