@@ -16,6 +16,7 @@
   <properties>
     <!-- AI assistant (LangChain4j) and MCP client: packaged in this WAR only. -->
     <langchain4j.version>1.24.1</langchain4j.version>
+    <mongodb-driver.version>5.13.0</mongodb-driver.version>
   </properties>
 
   <dependencyManagement>
@@ -40,6 +41,11 @@
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-ollama</artifactId></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-open-ai</artifactId></dependency>
     <dependency><groupId>dev.langchain4j</groupId><artifactId>langchain4j-mcp</artifactId></dependency>
+    <dependency>
+      <groupId>org.mongodb</groupId>
+      <artifactId>mongodb-driver-sync</artifactId>
+      <version>${mongodb-driver.version}</version>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>

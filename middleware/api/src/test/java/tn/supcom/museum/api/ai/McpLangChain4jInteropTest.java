@@ -130,7 +130,7 @@ class McpLangChain4jInteropTest {
 
     @Test
     void assistantChainUsesMcpToolsAndReportsToolsAndSources() {
-        AiChatService service = new AiChatService();
+        AiChatService service = newService();
         service.config = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama", "AI_BASE_URL", "http://127.0.0.1:9", "AI_MODEL", "llama3.2",
                 "MCP_SERVER_URL", url));
         service.mcp = McpFixtures.mcpService();
@@ -286,12 +286,18 @@ class McpLangChain4jInteropTest {
     }
 
     private AiChatService ragService(GuidanceIndex index, CapturingModel model) {
-        AiChatService service = new AiChatService();
+        AiChatService service = newService();
         service.config = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama",
                 "AI_BASE_URL", "http://127.0.0.1:9", "AI_MODEL", "llama3.2", "MCP_SERVER_URL", url));
         service.mcp = McpFixtures.mcpService();
         service.guidance = index;
         service.modelFactory = c -> model;
+        return service;
+    }
+
+    private AiChatService newService() {
+        AiChatService service = new AiChatService();
+        service.conversations = new ConversationStore(new TestConversationPersistence(), java.time.Clock.systemUTC());
         return service;
     }
 
@@ -342,7 +348,7 @@ class McpLangChain4jInteropTest {
         String bearer = "mcp-sensitive-token";
         String mcpUrl = "http://127.0.0.1:9/internal/mcp";
         String providerUrl = "https://provider.internal.example/v1";
-        AiChatService service = new AiChatService();
+        AiChatService service = newService();
         service.config = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama",
                 "AI_BASE_URL", "https://provider.example.test/v1", "AI_MODEL", "model",
                 "MCP_SERVER_URL", mcpUrl));
@@ -362,7 +368,7 @@ class McpLangChain4jInteropTest {
     }
 
     private void assertProviderFailure(String secret, String internalUrl, RuntimeException failure) {
-        AiChatService service = new AiChatService();
+        AiChatService service = newService();
         service.config = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama",
                 "AI_BASE_URL", "http://127.0.0.1:9", "AI_MODEL", "llama3.2", "MCP_SERVER_URL", url));
         service.mcp = McpFixtures.mcpService();
@@ -370,6 +376,8 @@ class McpLangChain4jInteropTest {
         service.modelFactory = c -> new FailingModel(failure);
         ConversationStore.Conversation conversation = service.conversations.create(McpFixtures.CLIENT_SALLE_01.userId());
         conversation.memory().add(UserMessage.from("previous conversation turn"));
+        service.conversations.commit(conversation);
+        service.conversations.release(conversation);
         List<ChatMessage> historyBefore = conversation.memory().messages();
 
         ApiException error = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, TOKEN,
@@ -380,7 +388,8 @@ class McpLangChain4jInteropTest {
         assertFalse(error.getMessage().contains(secret));
         assertFalse(error.getMessage().contains(internalUrl));
         assertFalse(error.getMessage().contains("provider.stack.Trace"));
-        assertEquals(historyBefore, conversation.memory().messages(), "a failed turn must not corrupt prior history");
+        assertEquals(historyBefore, service.conversations.find(McpFixtures.CLIENT_SALLE_01.userId(), conversation.id())
+                .orElseThrow().memory().messages(), "a failed turn must not corrupt prior history");
     }
 
     /** Modele factice : demande deux outils, puis repond avec ce que les outils ont renvoye. */

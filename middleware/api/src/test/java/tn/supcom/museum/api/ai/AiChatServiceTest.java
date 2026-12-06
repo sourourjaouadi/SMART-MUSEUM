@@ -33,6 +33,7 @@ class AiChatServiceTest {
         service.config = AiConfig.of(env);
         service.mcp = McpFixtures.mcpService();
         service.guidance = new GuidanceIndex(service.config);
+        service.conversations = new ConversationStore(new TestConversationPersistence(), Clock.systemUTC());
         return service;
     }
 
@@ -117,7 +118,7 @@ class AiChatServiceTest {
                 new AiChatRequest("Question", created.conversationId))).getStatus());
 
         AdjustableClock clock = new AdjustableClock(Instant.parse("2026-01-01T00:00:00Z"));
-        service.conversations = new ConversationStore(10, Duration.ofMinutes(30), 10, clock);
+        service.conversations = new ConversationStore(new TestConversationPersistence(), clock);
         ConversationStore.Conversation expiring = service.conversations.create(McpFixtures.CLIENT_SALLE_01.userId());
         clock.advance(Duration.ofMinutes(31));
         ApiException expired = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, "token",
@@ -131,6 +132,22 @@ class AiChatServiceTest {
         ApiException error = assertThrows(ApiException.class, () -> service(Map.of("AI_MODE", "mock"))
                 .chat(null, null, new AiChatRequest("Question", null)));
         assertEquals(401, error.getStatus());
+    }
+
+    @Test
+    void databaseFailuresReturnTheSanitizedAssistantUnavailableResponse() {
+        TestConversationPersistence persistence = new TestConversationPersistence();
+        persistence.setUnavailable(true);
+        AiChatService service = service(Map.of("AI_MODE", "mock"));
+        service.conversations = new ConversationStore(persistence, Clock.systemUTC());
+
+        ApiException error = assertThrows(ApiException.class, () -> service.chat(McpFixtures.ADMIN, "token",
+                new AiChatRequest("Question", null)));
+
+        assertEquals(503, error.getStatus());
+        assertEquals("AI_UNAVAILABLE", error.getCode());
+        assertFalse(error.getMessage().contains("database"));
+        assertFalse(error.getMessage().contains("unavailable"));
     }
 
     @Test
@@ -191,7 +208,7 @@ class AiChatServiceTest {
         assertEquals(unknown.getMessage(), unauthorized.getMessage());
 
         AdjustableClock clock = new AdjustableClock(Instant.parse("2026-01-01T00:00:00Z"));
-        service.conversations = new ConversationStore(10, Duration.ofMinutes(30), 10, clock);
+        service.conversations = new ConversationStore(new TestConversationPersistence(), clock);
         ConversationStore.Conversation expired = service.conversations.create(McpFixtures.CLIENT_SALLE_01.userId());
         clock.advance(Duration.ofMinutes(31));
         ApiException expiredError = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, "token",

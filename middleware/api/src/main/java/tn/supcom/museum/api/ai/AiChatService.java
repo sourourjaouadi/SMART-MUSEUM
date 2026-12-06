@@ -32,7 +32,6 @@ import tn.supcom.museum.api.mcp.McpServer;
 import tn.supcom.museum.api.mcp.McpService;
 import tn.supcom.museum.iam.model.AuthenticatedUser;
 
-import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -93,7 +92,7 @@ public class AiChatService {
     @Inject AiConfig config;
     @Inject McpService mcp;
     @Inject GuidanceIndex guidance;
-    ConversationStore conversations = new ConversationStore(10, Duration.ofMinutes(30), 1000, Clock.systemUTC());
+    @Inject ConversationStore conversations;
     Function<AiConfig, ChatModel> modelFactory = AiChatService::buildModel;
     private volatile ChatModel model;
 
@@ -111,16 +110,47 @@ public class AiChatService {
 
         if (config.problem().isPresent()) throw unavailable("configuration: " + config.problem().get());
         AiConfig.Mode mode = config.mode().orElseThrow();
-        ConversationStore.Conversation conversation = created
-                ? conversations.create(user.userId())
-                : conversations.find(user.userId(), requestedId)
-                        .orElseThrow(() -> ApiException.notFound("Conversation introuvable ou expirée."));
+        ConversationStore.Conversation conversation;
         try {
-            if (mode == AiConfig.Mode.MOCK) return mock(user, message, conversation);
-            return llm(user, bearerToken, message, conversation, config.modeName());
+            conversation = created ? conversations.create(user.userId())
+                    : conversations.acquire(user.userId(), requestedId)
+                            .orElseThrow(() -> ApiException.notFound("Conversation introuvable ou expirée."));
+        } catch (ConversationStore.BusyException e) {
+            throw new ApiException(409, "CONVERSATION_BUSY", "Cette conversation traite déjà une demande.");
+        } catch (ConversationStore.StorageException e) {
+            throw unavailable("conversation storage");
+        }
+
+        try {
+            AiChatResponse response = mode == AiConfig.Mode.MOCK
+                    ? mock(user, message, conversation)
+                    : llm(user, bearerToken, message, conversation, config.modeName());
+            conversations.commit(conversation);
+            return response;
+        } catch (ConversationStore.StorageException e) {
+            if (created) removeQuietly(conversation);
+            throw unavailable("conversation storage");
         } catch (RuntimeException e) {
-            if (created) conversations.remove(user.userId(), conversation.id());
+            if (created) removeQuietly(conversation);
             throw e;
+        } finally {
+            releaseQuietly(conversation);
+        }
+    }
+
+    private void removeQuietly(ConversationStore.Conversation conversation) {
+        try {
+            conversations.remove(conversation);
+        } catch (ConversationStore.StorageException e) {
+            LOG.warning("New AI conversation cleanup failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void releaseQuietly(ConversationStore.Conversation conversation) {
+        try {
+            conversations.release(conversation);
+        } catch (ConversationStore.StorageException e) {
+            LOG.warning("AI conversation lock release failed: " + e.getClass().getSimpleName());
         }
     }
 
