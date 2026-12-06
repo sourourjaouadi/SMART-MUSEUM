@@ -44,6 +44,18 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
     private volatile MongoClient client;
     private volatile MongoCollection<Document> conversations;
 
+    public MongoConversationPersistence() {
+    }
+
+    MongoConversationPersistence(MongoClient client, String databaseName, String collectionName, boolean createIndexes) {
+        if (client == null || databaseName == null || databaseName.isBlank()
+                || collectionName == null || collectionName.isBlank())
+            throw new IllegalArgumentException("Mongo client, database and collection are required.");
+        this.client = client;
+        this.conversations = client.getDatabase(databaseName).getCollection(collectionName);
+        if (createIndexes) createIndexes(this.conversations);
+    }
+
     @Override
     public ConversationStore.StoredConversation create(String userId, String id, String lockToken, Instant now,
                                                        Instant lockUntil, Duration ttl, int maxConversations) {

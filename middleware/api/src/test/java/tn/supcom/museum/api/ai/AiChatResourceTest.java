@@ -1,0 +1,355 @@
+package tn.supcom.museum.api.ai;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.json.bind.JsonbException;
+import jakarta.ws.rs.ProcessingException;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.SecurityContext;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.UriBuilder;
+import jakarta.ws.rs.core.Variant;
+import jakarta.ws.rs.core.Link;
+import jakarta.ws.rs.SeBootstrap;
+import jakarta.ws.rs.core.EntityPart;
+import jakarta.ws.rs.ext.RuntimeDelegate;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeAll;
+import jakarta.ws.rs.core.Application;
+import tn.supcom.museum.api.error.ApiException;
+import tn.supcom.museum.api.error.ApiExceptionMapper;
+import tn.supcom.museum.api.error.ProcessingExceptionMapper;
+import tn.supcom.museum.api.mcp.McpFixtures;
+import tn.supcom.museum.iam.model.AuthenticatedUser;
+
+import java.lang.reflect.Proxy;
+import java.lang.annotation.Annotation;
+import java.net.URI;
+import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class AiChatResourceTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String TOKEN = "test-user-jwt";
+
+    @BeforeAll
+    static void installResponseBuilderForUnitTests() {
+        RuntimeDelegate.setInstance(new ResourceTestRuntimeDelegate());
+    }
+
+    @Test
+    void createsAndContinuesConversationWithTheCompleteJsonResponseContract() throws Exception {
+        AiChatResource resource = resource(service(AiConfig.of(Map.of("AI_MODE", "mock"))));
+        HttpHeaders headers = headers("Bearer " + TOKEN);
+        SecurityContext security = security(McpFixtures.CLIENT_SALLE_01);
+
+        AiChatResponse first = resource.chat(new AiChatRequest(
+                "Comment est le climat en salle-01 ?", null), headers, security);
+        JsonNode firstJson = JSON.readTree(JSON.writeValueAsBytes(first));
+        try (Response success = Response.ok(first).type(MediaType.APPLICATION_JSON_TYPE).build()) {
+            assertEquals(200, success.getStatus());
+            assertSame(first, success.getEntity());
+        }
+        assertEquals(Set.of("answer", "conversationId", "sources", "sourceReferences", "toolsUsed", "mode"),
+                fieldNames(firstJson));
+        assertTrue(firstJson.path("answer").asText().contains("Mesures observées"));
+        assertTrue(firstJson.path("conversationId").asText().matches("[A-Za-z0-9_-]{1,64}"));
+        assertEquals("mock", firstJson.path("mode").asText());
+        assertTrue(firstJson.path("toolsUsed").isArray());
+        assertTrue(firstJson.path("sources").isArray());
+        assertTrue(firstJson.path("sourceReferences").isArray());
+        assertEquals(firstJson.path("sources").get(0).asText(),
+                firstJson.path("sourceReferences").get(0).path("title").asText());
+        assertEquals(Set.of("title", "reference", "text", "score"),
+                fieldNames(firstJson.path("sourceReferences").get(0)));
+
+        AiChatResponse continued = resource.chat(new AiChatRequest(
+                "Et les recommandations ?", first.conversationId), headers, security);
+        assertEquals(first.conversationId, continued.conversationId);
+
+        var method = AiChatResource.class.getMethod("chat", AiChatRequest.class, HttpHeaders.class, SecurityContext.class);
+        assertNotNull(method.getAnnotation(POST.class));
+        assertEquals("/ai", AiChatResource.class.getAnnotation(Path.class).value());
+        assertEquals("/chat", method.getAnnotation(Path.class).value());
+        assertEquals(MediaType.APPLICATION_JSON, method.getAnnotation(Consumes.class).value()[0]);
+        assertEquals(MediaType.APPLICATION_JSON, method.getAnnotation(Produces.class).value()[0]);
+    }
+
+    @Test
+    void missingMalformedAndInvalidRequestsReturnTheStandardClientErrorJson() throws Exception {
+        AiChatResource resource = resource(service(AiConfig.of(Map.of("AI_MODE", "mock"))));
+        ApiException missing = assertThrows(ApiException.class,
+                () -> resource.chat(null, headers("Bearer " + TOKEN), security(McpFixtures.CLIENT_SALLE_01)));
+        assertError(missing, 400, "INVALID_SCHEMA");
+
+        ApiException invalid = assertThrows(ApiException.class,
+                () -> resource.chat(new AiChatRequest("Question", "bad id!"),
+                        headers("Bearer " + TOKEN), security(McpFixtures.CLIENT_SALLE_01)));
+        assertError(invalid, 400, "INVALID_SCHEMA");
+
+        try (Response response = new ProcessingExceptionMapper().toResponse(
+                new ProcessingException("sensitive malformed input",
+                        new JsonbException("secret key and parser stack")))) {
+            assertEquals(400, response.getStatus());
+            assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+            JsonNode body = JSON.readTree(JSON.writeValueAsBytes(response.getEntity()));
+            assertEquals("INVALID_SCHEMA", body.path("error").asText());
+            assertEquals("JSON invalide", body.path("message").asText());
+            assertFalse(body.toString().contains("secret"));
+            assertFalse(body.toString().contains("stack"));
+        }
+    }
+
+    @Test
+    void unauthenticatedAndUnavailableProviderRequestsHaveStableSanitizedErrors() throws Exception {
+        AiChatResource unauthenticated = resource(service(AiConfig.of(Map.of("AI_MODE", "mock"))));
+        ApiException unauthorized = assertThrows(ApiException.class,
+                () -> unauthenticated.chat(new AiChatRequest("Question", null),
+                        headers("Bearer " + TOKEN), security(null)));
+        assertError(unauthorized, 401, "UNAUTHORIZED");
+
+        String secret = "sk-test-resource-secret";
+        String providerUrl = "https://provider.internal.example/v1";
+        String mcpUrl = "http://127.0.0.1:9/api/mcp";
+        AiConfig config = AiConfig.of(Map.of(
+                "SMART_MUSEUM_ENV", "dev",
+                "AI_MODE", "openai",
+                "AI_BASE_URL", providerUrl,
+                "AI_MODEL", "test-model",
+                "AI_API_KEY", secret,
+                "MCP_SERVER_URL", mcpUrl));
+        AiChatService service = service(config);
+        service.modelFactory = ignored -> {
+            throw new IllegalStateException("credential " + secret + " " + providerUrl + " stacktrace");
+        };
+        List<String> logs = new ArrayList<>();
+        Logger logger = Logger.getLogger(AiChatService.class.getName());
+        Handler capture = new Handler() {
+            @Override public void publish(LogRecord record) {
+                logs.add(record.getMessage() + (record.getThrown() == null ? "" : record.getThrown().toString()));
+            }
+            @Override public void flush() { }
+            @Override public void close() { }
+        };
+        Level previousLevel = logger.getLevel();
+        logger.addHandler(capture);
+        logger.setLevel(Level.ALL);
+        try {
+            ApiException unavailable = assertThrows(ApiException.class,
+                    () -> resource(service).chat(new AiChatRequest("Question", null),
+                            headers("Bearer " + TOKEN), security(McpFixtures.CLIENT_SALLE_01)));
+            JsonNode body = assertError(unavailable, 503, "AI_UNAVAILABLE");
+            assertFalse(body.toString().contains("IllegalStateException"));
+            for (String sensitive : List.of(secret, providerUrl, mcpUrl, "stacktrace")) {
+                assertFalse(body.toString().contains(sensitive), "response leaked " + sensitive);
+                assertTrue(logs.stream().noneMatch(line -> line.contains(sensitive)), "log leaked " + sensitive);
+            }
+            assertFalse(body.toString().contains("Exception"));
+        } finally {
+            logger.removeHandler(capture);
+            logger.setLevel(previousLevel);
+        }
+    }
+
+    @Test
+    void unknownConversationIdsUseTheSameNonDisclosingNotFoundJson() throws Exception {
+        AiChatService service = service(AiConfig.of(Map.of("AI_MODE", "mock")));
+        String otherUsersId = service.conversations.create("another-user").id();
+        AiChatResource resource = resource(service);
+        ApiException unknown = assertThrows(ApiException.class,
+                () -> resource.chat(new AiChatRequest("Question", "missing-id"),
+                        headers("Bearer " + TOKEN), security(McpFixtures.CLIENT_SALLE_01)));
+        ApiException ownedByAnotherUser = assertThrows(ApiException.class,
+                () -> resource.chat(new AiChatRequest("Question", otherUsersId),
+                        headers("Bearer " + TOKEN), security(McpFixtures.CLIENT_SALLE_01)));
+        assertEquals(assertError(unknown, 404, "NOT_FOUND"),
+                assertError(ownedByAnotherUser, 404, "NOT_FOUND"));
+    }
+
+    private static JsonNode assertError(ApiException error, int status, String code) throws Exception {
+        try (Response response = new ApiExceptionMapper().toResponse(error)) {
+            assertEquals(status, response.getStatus());
+            assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+            JsonNode body = JSON.readTree(JSON.writeValueAsBytes(response.getEntity()));
+            assertEquals(Set.of("error", "message"), fieldNames(body));
+            assertEquals(code, body.path("error").asText());
+            assertFalse(body.path("message").asText().isBlank());
+            return body;
+        }
+    }
+
+    private static Set<String> fieldNames(JsonNode object) {
+        var names = new java.util.HashSet<String>();
+        object.fieldNames().forEachRemaining(names::add);
+        return Set.copyOf(names);
+    }
+
+    private static AiChatResource resource(AiChatService service) {
+        AiChatResource resource = new AiChatResource();
+        resource.assistant = service;
+        return resource;
+    }
+
+    private static AiChatService service(AiConfig config) {
+        AiChatService service = new AiChatService();
+        service.config = config;
+        service.mcp = McpFixtures.mcpService();
+        service.guidance = new GuidanceIndex(config);
+        service.conversations = new ConversationStore(new TestConversationPersistence(), Clock.systemUTC());
+        return service;
+    }
+
+    private static HttpHeaders headers(String authorization) {
+        return (HttpHeaders) Proxy.newProxyInstance(HttpHeaders.class.getClassLoader(),
+                new Class<?>[]{HttpHeaders.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("getHeaderString") && "Authorization".equals(args[0]))
+                        return authorization;
+                    return null;
+                });
+    }
+
+    private static SecurityContext security(AuthenticatedUser user) {
+        return (SecurityContext) Proxy.newProxyInstance(SecurityContext.class.getClassLoader(),
+                new Class<?>[]{SecurityContext.class}, (proxy, method, args) ->
+                        method.getName().equals("getUserPrincipal") ? user : null);
+    }
+
+    private static final class ResourceTestRuntimeDelegate extends RuntimeDelegate {
+        @Override public UriBuilder createUriBuilder() { throw new UnsupportedOperationException(); }
+        @Override public Response.ResponseBuilder createResponseBuilder() { return new Builder(); }
+        @Override public Variant.VariantListBuilder createVariantListBuilder() { throw new UnsupportedOperationException(); }
+        @Override public <T> T createEndpoint(Application application, Class<T> endpointType) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public <T> RuntimeDelegate.HeaderDelegate<T> createHeaderDelegate(Class<T> type) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public Link.Builder createLinkBuilder() { throw new UnsupportedOperationException(); }
+        @Override public SeBootstrap.Configuration.Builder createConfigurationBuilder() {
+            throw new UnsupportedOperationException();
+        }
+        @Override public CompletableFuture<SeBootstrap.Instance> bootstrap(
+                Application application, SeBootstrap.Configuration configuration) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public CompletableFuture<SeBootstrap.Instance> bootstrap(
+                Class<? extends Application> applicationClass, SeBootstrap.Configuration configuration) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public EntityPart.Builder createEntityPartBuilder(String name) {
+            throw new UnsupportedOperationException();
+        }
+    }
+
+    private static final class Builder extends Response.ResponseBuilder {
+        private int status = 200;
+        private Object entity;
+        private MediaType mediaType;
+
+        @Override public Response build() { return new TestResponse(status, entity, mediaType); }
+        @Override public Response.ResponseBuilder clone() {
+            Builder copy = new Builder();
+            copy.status = status;
+            copy.entity = entity;
+            copy.mediaType = mediaType;
+            return copy;
+        }
+        @Override public Response.ResponseBuilder status(int status) { this.status = status; return this; }
+        @Override public Response.ResponseBuilder status(int status, String reasonPhrase) {
+            return status(status);
+        }
+        @Override public Response.ResponseBuilder entity(Object entity) { this.entity = entity; return this; }
+        @Override public Response.ResponseBuilder entity(Object entity, Annotation[] annotations) {
+            return entity(entity);
+        }
+        @Override public Response.ResponseBuilder allow(String... methods) { return this; }
+        @Override public Response.ResponseBuilder allow(Set<String> methods) { return this; }
+        @Override public Response.ResponseBuilder cacheControl(jakarta.ws.rs.core.CacheControl cacheControl) { return this; }
+        @Override public Response.ResponseBuilder encoding(String encoding) { return this; }
+        @Override public Response.ResponseBuilder header(String name, Object value) { return this; }
+        @Override public Response.ResponseBuilder replaceAll(MultivaluedMap<String, Object> headers) { return this; }
+        @Override public Response.ResponseBuilder language(String language) { return this; }
+        @Override public Response.ResponseBuilder language(Locale language) { return this; }
+        @Override public Response.ResponseBuilder type(MediaType type) { mediaType = type; return this; }
+        @Override public Response.ResponseBuilder type(String type) {
+            String[] parts = type.split("/", 2);
+            return type(new MediaType(parts[0], parts[1]));
+        }
+        @Override public Response.ResponseBuilder variant(Variant variant) { return this; }
+        @Override public Response.ResponseBuilder contentLocation(URI location) { return this; }
+        @Override public Response.ResponseBuilder cookie(jakarta.ws.rs.core.NewCookie... cookies) { return this; }
+        @Override public Response.ResponseBuilder expires(Date expires) { return this; }
+        @Override public Response.ResponseBuilder lastModified(Date lastModified) { return this; }
+        @Override public Response.ResponseBuilder location(URI location) { return this; }
+        @Override public Response.ResponseBuilder tag(jakarta.ws.rs.core.EntityTag tag) { return this; }
+        @Override public Response.ResponseBuilder tag(String tag) { return this; }
+        @Override public Response.ResponseBuilder variants(Variant... variants) { return this; }
+        @Override public Response.ResponseBuilder variants(List<Variant> variants) { return this; }
+        @Override public Response.ResponseBuilder links(Link... links) { return this; }
+        @Override public Response.ResponseBuilder link(URI uri, String rel) { return this; }
+        @Override public Response.ResponseBuilder link(String uri, String rel) { return this; }
+    }
+
+    private static final class TestResponse extends Response {
+        private final int status;
+        private final Object entity;
+        private final MediaType mediaType;
+        private final MultivaluedMap<String, Object> headers = new MultivaluedHashMap<>();
+
+        private TestResponse(int status, Object entity, MediaType mediaType) {
+            this.status = status;
+            this.entity = entity;
+            this.mediaType = mediaType;
+        }
+        @Override public int getStatus() { return status; }
+        @Override public StatusType getStatusInfo() { return Status.fromStatusCode(status); }
+        @Override public Object getEntity() { return entity; }
+        @Override public <T> T readEntity(Class<T> type) { return entity == null ? null : type.cast(entity); }
+        @Override public <T> T readEntity(jakarta.ws.rs.core.GenericType<T> type) {
+            @SuppressWarnings("unchecked") T value = (T) entity;
+            return value;
+        }
+        @Override public <T> T readEntity(Class<T> type, Annotation[] annotations) { return readEntity(type); }
+        @Override public <T> T readEntity(jakarta.ws.rs.core.GenericType<T> type, Annotation[] annotations) {
+            return readEntity(type);
+        }
+        @Override public boolean hasEntity() { return entity != null; }
+        @Override public boolean bufferEntity() { return false; }
+        @Override public void close() { }
+        @Override public MediaType getMediaType() { return mediaType; }
+        @Override public Locale getLanguage() { return null; }
+        @Override public int getLength() { return -1; }
+        @Override public Set<String> getAllowedMethods() { return Set.of(); }
+        @Override public Map<String, jakarta.ws.rs.core.NewCookie> getCookies() { return Map.of(); }
+        @Override public jakarta.ws.rs.core.EntityTag getEntityTag() { return null; }
+        @Override public Date getDate() { return null; }
+        @Override public Date getLastModified() { return null; }
+        @Override public URI getLocation() { return null; }
+        @Override public Set<Link> getLinks() { return Set.of(); }
+        @Override public boolean hasLink(String rel) { return false; }
+        @Override public Link getLink(String rel) { return null; }
+        @Override public Link.Builder getLinkBuilder(String rel) { return null; }
+        @Override public MultivaluedMap<String, Object> getMetadata() { return headers; }
+        @Override public MultivaluedMap<String, String> getStringHeaders() { return new MultivaluedHashMap<>(); }
+        @Override public String getHeaderString(String name) { return null; }
+    }
+}

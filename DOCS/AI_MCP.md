@@ -32,7 +32,8 @@ n'importe quel client MCP muni d'un JWT.
 | `mcp/McpServer` | JSON-RPC 2.0, deux générations du protocole, codes d'erreur, piste d'audit |
 | `mcp/McpToolRegistry` | Déclaration des outils, schémas JSON, validation des arguments |
 | `mcp/MuseumTools` | Implémentation en lecture seule, liée à l'utilisateur de la requête |
-| `ai/AiChatResource`, `ai/AiChatService` | `POST /api/ai/chat`, modèle, client MCP, mémoire, modes |
+| `ai/AiChatResource`, `ai/AiChatService` | `POST /api/ai/chat`, modèle, client MCP, conversations, modes |
+| `ai/ConversationStore`, `ai/MongoConversationPersistence` | Conversations MongoDB, propriété, expiration, historique borné |
 | `ai/GuidanceIndex`, `resources/guides/*.md` | RAG sur les guides approuvés |
 | `ai/AiConfig` | Variables d'environnement (la clé n'est jamais journalisée) |
 
@@ -109,13 +110,58 @@ Le mode `mock` garde la recherche existante par outil MCP.
 
 ## 5. Assistant (`POST /api/ai/chat`)
 
-Requête : `{"message": "...", "conversationId": "..."}`, avec un message de 1 à 1000 caractères et un
-`conversationId` facultatif. Réponse :
+L'endpoint exige un JWT d'accès dans `Authorization: Bearer <JWT>` (le même JWT sert à autoriser les
+outils MCP). Le corps ne prend jamais d'identifiant utilisateur : l'identité et les autorisations
+proviennent du JWT. Envoyer `Content-Type: application/json`.
+
+```http
+POST /api/ai/chat
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{
+  "message": "Comment est le climat en salle-01 et faut-il s'inquiéter ?",
+  "conversationId": null
+}
+```
+
+`message` doit contenir de 1 à 1000 caractères. `conversationId` est facultatif (absent ou `null`
+pour créer une conversation) ; pour poursuivre un échange, renvoyer l'identifiant opaque reçu lors
+de la réponse précédente.
+
+Succès : HTTP `200`, avec les six champs stables ci-dessous. Les tableaux peuvent être vides. Les
+éléments de `sourceReferences` décrivent les extraits effectivement utilisés comme contexte.
 
 ```json
-{ "answer": "Mesures observées\n...\nRecommandations\n...", "toolsUsed": ["getLatestMeasurements"],
-  "sources": ["Guide température et humidité relative"], "mode": "ollama", "conversationId": "..." }
+{
+  "answer": "Mesures observées\n...\nRecommandations\n...",
+  "conversationId": "opaque-conversation-id",
+  "sources": ["Guide température et humidité relative"],
+  "sourceReferences": [
+    {
+      "title": "Guide température et humidité relative",
+      "reference": "ASHRAE ...",
+      "text": "Extrait de référence utilisé...",
+      "score": 0.82
+    }
+  ],
+  "toolsUsed": ["getLatestMeasurements", "searchApprovedGuidance"],
+  "mode": "ollama"
+}
 ```
+
+Les erreurs utilisent le même JSON, sans détails d'exception : `{"error":"<code>","message":"<message>"}`.
+Exemples :
+
+| HTTP | `error` | Exemple de `message` | Cas |
+|---|---|---|---|
+| 400 | `INVALID_SCHEMA` | `message doit contenir entre 1 et 1000 caractères` | Corps absent/invalide, message vide/trop long ou identifiant mal formé |
+| 401 | `UNAUTHORIZED` | `Invalid or expired access token` | Jeton absent, invalide ou expiré |
+| 404 | `NOT_FOUND` | `Conversation introuvable ou expirée.` | Identifiant inexistant, expiré ou appartenant à un autre utilisateur (réponse identique) |
+| 503 | `AI_UNAVAILABLE` | `Assistant indisponible : le modèle de langage ne répond. Réessayez plus tard.` | Fournisseur AI ou stockage de conversation indisponible |
+
+Un identifiant de conversation valide mais inconnu, expiré ou appartenant à un autre utilisateur
+donne donc le même 404, sans révéler son existence ni son propriétaire.
 
 | `AI_MODE` | Fonctionnement |
 |---|---|
@@ -125,7 +171,7 @@ Requête : `{"message": "...", "conversationId": "..."}`, avec un message de 1 �
 
 - **Outils** : en modes `ollama` et `openai`, ils viennent du **client MCP de LangChain4j** (`StreamableHttpMcpTransport`) vers `MCP_SERVER_URL`, avec `Authorization: Bearer <JWT de l'utilisateur>`.
 - **Conversations** : sans `conversationId`, l'API crée un identifiant opaque. Pour continuer, le client renvoie cet identifiant ; il est lié à l'utilisateur authentifié et n'est jamais accepté depuis le corps comme identité utilisateur. Un identifiant inconnu, expiré ou appartenant à un autre utilisateur renvoie le même `404`.
-- **Mémoire** : les 10 derniers messages par conversation ; expiration après 30 minutes d'inactivité et maximum de 1000 conversations en mémoire (la moins récemment utilisée est évincée à capacité). Les sessions sont perdues au redémarrage et ne sont pas partagées entre instances WildFly.
+- **Mémoire persistante** : les conversations sont stockées dans la collection MongoDB `ai_conversations`, dans la base déjà configurée pour le middleware. Les 10 derniers messages sont conservés ; l'expiration d'inactivité est de 30 minutes et le nombre actif est plafonné à 1000 (la conversation active la moins récemment utilisée est évincée si possible). MongoDB dispose d'un index TTL et l'API vérifie aussi l'expiration dans ses requêtes. Les tours sont verrouillés pendant leur traitement et l'historique n'est enregistré qu'après un tour réussi.
 - **Délais** : 30 s pour le modèle, 20 s pour chaque appel MCP. Si le modèle est indisponible ou mal configuré, la réponse est **503** avec `{"error":"AI_UNAVAILABLE", ...}`.
 - **Échec fournisseur** : erreur de connexion, délai dépassé, échec d'initialisation ou réponse fournisseur invalide produit une réponse générique `503 AI_UNAVAILABLE`. Les détails internes, clés et jetons ne sont pas renvoyés ni consignés. Le mode `mock` reste indépendant du fournisseur et peut être sélectionné comme solution de démonstration.
 - **Prompt système** : en français. Il impose les sections « Mesures observées » et « Recommandations », l'usage exclusif des outils, l'indication des données anciennes et l'absence d'action.
@@ -133,7 +179,9 @@ Requête : `{"message": "...", "conversationId": "..."}`, avec un message de 1 �
 Le serveur de production (2 vCPU, 3,7 Go) ne peut pas exécuter Llama : le modèle est toujours appelé à distance.
 
 **Dépendances** : LangChain4j 1.24.1 (`langchain4j`, `-ollama`, `-open-ai`, `-mcp` 1.24.1-beta34)
-est déclaré uniquement dans `middleware/api/pom.xml` et empaqueté dans le WAR, qui passe à 9 Mo.
+et le pilote MongoDB Sync 5.13.0 sont déclarés dans `middleware/api/pom.xml` et empaquetés dans le WAR.
+L'API utilise les mêmes variables et la même base MongoDB que le middleware ; son WAR crée son propre pool
+de connexions, car les applications CORE, IAM et API sont déployées séparément.
 `WEB-INF/jboss-deployment-structure.xml` exclut les modules Jackson de WildFly, car le WAR embarque
 Jackson 2.23. Les ressources JAX-RS continuent d'utiliser JSON-B.
 
@@ -151,7 +199,18 @@ AI_API_KEY=                  # required for openai only; secret, never in Git or
 AI_EMBEDDING_MODEL=          # optional, e.g. nomic-embed-text
 MCP_SERVER_URL=https://api.smartmuseum-iot.me/api/mcp
 MCP_ALLOWED_ORIGINS=         # default: CORS_ALLOWED_ORIGINS
+JNOSQL_MONGODB_HOST=<host:port partagé avec CORE>
+JNOSQL_DOCUMENT_DATABASE=<base partagée avec CORE>
+JNOSQL_MONGODB_USER=<utilisateur MongoDB en production>
+JNOSQL_MONGODB_PASSWORD=<secret MongoDB en production>
+JNOSQL_MONGODB_AUTHENTICATION_SOURCE=<base d'authentification MongoDB>
+JNOSQL_MONGODB_AUTHENTICATION_MECHANISM=SCRAM-SHA-256
 ```
+
+La persistance des conversations réutilise `SMART_MUSEUM_ENV` et les paramètres MongoDB existants
+(`JNOSQL_MONGODB_HOST`, `JNOSQL_DOCUMENT_DATABASE` et, en production, les paramètres d'authentification).
+La configuration DEV doit pointer vers le sandbox MongoDB déjà prévu ; aucune nouvelle base ou aucun nouveau
+déploiement n'est créé. Sans configuration valide ou si MongoDB est indisponible, l'API répond `503 AI_UNAVAILABLE`.
 
 For remote AI modes (`ollama` or `openai`), `SMART_MUSEUM_ENV` must be the existing runtime profile
 `dev` or `prod`. `MCP_SERVER_URL` must be a valid HTTP(S) URL; production requires HTTPS, while HTTP
@@ -194,8 +253,11 @@ Tests JUnit du module `api` (sans réseau, à part 127.0.0.1) :
 |---|---|
 | `McpServerTest` | `initialize`, `tools/list` et schémas ; zone autorisée ou refusée (EF-12) avec l'audit ; erreurs `-32700`, `-32600`, `-32601`, `-32602` ; révision 2026-07-28 (`server/discover`, en-têtes, `-32020`, `-32022`) |
 | `AiMcpSecurityBindingTest` | `/api/mcp` et `/api/ai/chat` liés au filtre JWT (401 sans jeton) ; aucun outil d'écriture |
-| `AiChatServiceTest` | Mode mock (sections, `toolsUsed`, sources, refus d'une autre salle) ; création/continuation, isolation utilisateur, expiration ; validations ; 503 ; **aucune valeur de `AI_API_KEY` dans les journaux** |
-| `ConversationStoreTest` | Isolation des utilisateurs, fenêtre de messages, expiration et éviction LRU |
+| `AiChatServiceTest` | Mode mock (sections, `toolsUsed`, sources, refus d'une autre salle) ; création/continuation, isolation utilisateur, expiration ; validations ; 503, y compris si le stockage est indisponible ; **aucune valeur de `AI_API_KEY` dans les journaux** |
+| `ConversationStoreTest` | Persistance après reconstruction du store, isolation, expiration, fenêtre de 10 messages, rollback, exclusion des tours concurrents et plafond de 1000 conversations |
+| `MongoConversationPersistenceTest` | Création des index d'appartenance et TTL de 30 minutes |
+| `MongoConversationPersistenceIntegrationTest` | Tests MongoDB réels (opt-in) : reconstruction, propriété, expiration, limite d'historique et tours concurrents ; exige le sandbox DEV local |
+| `MongoConversationFailureIntegrationTest` | Panne du pilote MongoDB traduite en erreur API 503 sans détail interne |
 | `GuidanceIndexTest` | « humidité relative » renvoie la fiche température et humidité (EF-11) ; repli par mots-clés |
 | `McpLangChain4jInteropTest` | Le **vrai client MCP LangChain4j** contre notre serveur en HTTP local (négociation, `tools/list`, `tools/call`, refus), puis la chaîne complète de l'assistant avec un modèle factice qui appelle des outils |
 
@@ -204,6 +266,6 @@ PWA : Vitest (`assistant-panel.component.test.jsx`) et Node (`services/assistant
 ## 10. Limites
 
 - Pas d'outil d'alertes tant que le module d'alertes n'existe pas.
-- La mémoire des conversations est en RAM, et donc perdue au redémarrage. Elle est propre à chaque instance WildFly.
+- Les tests unitaires n'exigent pas MongoDB. Les tests d'intégration sont opt-in avec `-Dmongo.integration=true` et refusent tout profil/base hors sandbox DEV (`localhost:27018`, `museum_m2_sandbox`). Aucun serveur MongoDB réel n'est lancé par la suite par défaut.
 - La qualité des réponses en modes `ollama` et `openai` dépend du modèle choisi. Le modèle doit savoir appeler des outils (« tool calling »).
 - Le démarrage réel du WAR sur WildFly 42 avec LangChain4j se vérifie sur le serveur : le build et les tests locaux ne lancent pas WildFly.
