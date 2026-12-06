@@ -13,15 +13,22 @@ public class AiChatResponse {
     public String answer;
     public List<String> toolsUsed;
     public List<String> sources;
+    public List<GuidanceIndex.Hit> sourceReferences = List.of();
     public String mode;
     public String conversationId;
 
     public AiChatResponse() { }
 
     public AiChatResponse(String answer, List<String> toolsUsed, List<String> sources, String mode, String conversationId) {
+        this(answer, toolsUsed, sources, mode, conversationId, List.of());
+    }
+
+    public AiChatResponse(String answer, List<String> toolsUsed, List<String> sources, String mode, String conversationId,
+                          List<GuidanceIndex.Hit> sourceReferences) {
         this.answer = answer;
         this.toolsUsed = toolsUsed;
         this.sources = sources;
+        this.sourceReferences = sourceReferences;
         this.mode = mode;
         this.conversationId = conversationId;
     }

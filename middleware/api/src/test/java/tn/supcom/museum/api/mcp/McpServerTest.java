@@ -12,6 +12,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tn.supcom.museum.iam.model.AuthenticatedUser;
+import tn.supcom.museum.core.model.Device;
+import tn.supcom.museum.core.model.Measurement;
+import tn.supcom.museum.api.service.InternalServiceClient;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -20,6 +23,7 @@ import java.util.Map;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -140,12 +144,78 @@ class McpServerTest {
         assertEquals(22.0, history.path("max").asDouble());
         assertEquals(21.0, history.path("mean").asDouble());
         assertEquals(21.0, history.path("lastValue").asDouble());
-        assertTrue(json(call(McpFixtures.CLIENT_SALLE_01, toolCall("getHistoricalMeasurements",
-                "{\"deviceId\":\"sim-bme280-02\",\"property\":\"humidity\"}"))).path("result").path("isError").asBoolean());
-        JsonNode missing = json(call(McpFixtures.ADMIN, toolCall("getHistoricalMeasurements",
+        JsonNode hiddenExisting = json(call(McpFixtures.CLIENT_SALLE_01, toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"sim-bme280-02\",\"property\":\"humidity\"}"))).path("result");
+        JsonNode missing = json(call(McpFixtures.CLIENT_SALLE_01, toolCall("getHistoricalMeasurements",
                 "{\"deviceId\":\"nope\",\"property\":\"humidity\"}"))).path("result");
+        assertTrue(hiddenExisting.path("isError").asBoolean());
         assertTrue(missing.path("isError").asBoolean());
-        assertTrue(missing.path("content").get(0).path("text").asText().startsWith("Élément introuvable"));
+        assertEquals(hiddenExisting.path("content").get(0).path("text").asText(),
+                missing.path("content").get(0).path("text").asText());
+        assertEquals("Appareil introuvable.", missing.path("content").get(0).path("text").asText());
+
+        JsonNode adminHistory = json(call(McpFixtures.ADMIN, toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"sim-bme280-02\",\"property\":\"humidity\"}"))).path("result");
+        assertFalse(adminHistory.path("isError").asBoolean());
+        assertEquals("salle-02", adminHistory.path("structuredContent").path("zoneId").asText());
+        JsonNode missingAdmin = json(call(McpFixtures.ADMIN, toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"nope\",\"property\":\"humidity\"}"))).path("result");
+        assertTrue(missingAdmin.path("isError").asBoolean());
+        assertEquals("Appareil introuvable.", missingAdmin.path("content").get(0).path("text").asText());
+    }
+
+    @Test
+    void historicalMeasurementToolEnforcesSupportedPropertiesAndMalformedArguments() throws Exception {
+        JsonNode supported = json(call(McpFixtures.CLIENT_SALLE_01, toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"bme280-01\",\"property\":\"temperature\"}"))).path("result");
+        assertFalse(supported.path("isError").asBoolean());
+
+        JsonNode schema = json(call(McpFixtures.ADMIN, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"))
+                .path("result").path("tools").get(2).path("inputSchema").path("properties").path("property");
+        assertEquals(List.of("temperature", "humidity", "pressure", "illuminance"),
+                JSON.convertValue(schema.path("enum"), JSON.getTypeFactory().constructCollectionType(List.class, String.class)));
+
+        JsonNode unsupported = json(call(McpFixtures.CLIENT_SALLE_01, toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"bme280-01\",\"property\":\"radiation\"}")));
+        assertEquals(-32602, unsupported.path("error").path("code").asInt());
+        assertTrue(unsupported.path("error").path("message").asText().contains("property n'est pas une valeur autorisée"));
+
+        JsonNode wrongType = json(call(McpFixtures.CLIENT_SALLE_01, toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"bme280-01\",\"property\":42}")));
+        assertEquals(-32602, wrongType.path("error").path("code").asInt());
+
+        JsonNode missingProperty = json(call(McpFixtures.CLIENT_SALLE_01, toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"bme280-01\"}")));
+        assertEquals(-32602, missingProperty.path("error").path("code").asInt());
+
+        MuseumTools tools = new MuseumTools(McpFixtures.CLIENT_SALLE_01, McpFixtures.services(),
+                new tn.supcom.museum.api.service.ApiAuthorizationService(),
+                new tn.supcom.museum.api.ai.GuidanceIndex(tn.supcom.museum.api.ai.AiConfig.of(Map.of())),
+                java.time.Clock.fixed(McpFixtures.NOW, java.time.ZoneOffset.UTC));
+        assertEquals("INVALID", assertThrows(McpToolException.class,
+                () -> tools.getHistoricalMeasurements("bme280-01", "radiation", null, null, 10)).outcome());
+    }
+
+    @Test
+    void unauthorizedHistoryRequestDoesNotFetchMeasurements() throws Exception {
+        InternalServiceClient delegate = McpFixtures.services();
+        AtomicInteger historyReads = new AtomicInteger();
+        InternalServiceClient services = new InternalServiceClient() {
+            @Override public Device device(String id) { return delegate.device(id); }
+            @Override public java.util.List<Measurement> history(String device, String property, String from, String to, int limit) {
+                historyReads.incrementAndGet();
+                return delegate.history(device, property, from, to, limit);
+            }
+        };
+        McpService service = McpFixtures.mcpService();
+        service.services = services;
+
+        String request = toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"sim-bme280-02\",\"property\":\"humidity\"}");
+        JsonNode denied = json(service.handle(request, header -> null, McpFixtures.CLIENT_SALLE_01));
+
+        assertTrue(denied.path("result").path("isError").asBoolean());
+        assertEquals(0, historyReads.get());
     }
 
     // 3. JSON-RPC errors ---------------------------------------------------------------------------

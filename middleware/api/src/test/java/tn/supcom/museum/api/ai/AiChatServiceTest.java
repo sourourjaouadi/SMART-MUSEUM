@@ -7,6 +7,8 @@
 package tn.supcom.museum.api.ai;
 
 import org.junit.jupiter.api.Test;
+import dev.langchain4j.model.ollama.OllamaChatModel;
+import dev.langchain4j.model.openai.OpenAiChatModel;
 import tn.supcom.museum.api.error.ApiException;
 import tn.supcom.museum.api.mcp.McpFixtures;
 
@@ -17,6 +19,10 @@ import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -25,7 +31,21 @@ class AiChatServiceTest {
         AiChatService service = new AiChatService();
         service.config = AiConfig.of(env);
         service.mcp = McpFixtures.mcpService();
+        service.guidance = new GuidanceIndex(service.config);
         return service;
+    }
+
+    @Test
+    void selectsTheConfiguredLangChain4jProviderWithoutNetworkCalls() {
+        AiConfig ollama = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "ollama",
+                "AI_BASE_URL", "http://localhost:11434", "AI_MODEL", "llama3.2",
+                "MCP_SERVER_URL", "http://localhost:8080/api/mcp"));
+        AiConfig openAi = AiConfig.of(Map.of("SMART_MUSEUM_ENV", "prod", "AI_MODE", "openai",
+                "AI_BASE_URL", "https://provider.example.test/v1", "AI_MODEL", "model-id",
+                "AI_API_KEY", "test-key", "MCP_SERVER_URL", "https://api.example.test/api/mcp"));
+
+        assertInstanceOf(OllamaChatModel.class, AiChatService.buildModel(ollama));
+        assertInstanceOf(OpenAiChatModel.class, AiChatService.buildModel(openAi));
     }
 
     // 5. mock mode -----------------------------------------------------------------------------------
@@ -41,16 +61,70 @@ class AiChatServiceTest {
         assertTrue(r.answer.contains("humidité relative 48.0 %"), r.answer);
         assertEquals(List.of("listMyZones", "getLatestMeasurements", "searchApprovedGuidance"), r.toolsUsed);
         assertTrue(r.sources.contains("Guide température et humidité relative"), r.sources.toString());
+        assertTrue(r.sourceReferences.stream().anyMatch(hit -> hit.reference().startsWith("Source")));
         assertNotNull(r.conversationId);
+        assertTrue(r.conversationId.matches("[A-Za-z0-9_-]{1,64}"));
     }
 
     @Test
     void mockModeExplainsTheRefusalForAZoneOutsideTheUserScope() {
-        AiChatResponse r = service(Map.of()).chat(McpFixtures.CLIENT_SALLE_01, "token",
-                new AiChatRequest("Quelle est l'humidité en salle-02 ?", "conv-1"));
+        AiChatService service = service(Map.of());
+        AiChatResponse first = service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("Comment est l'humidité en salle-01 ?", null));
+        AiChatResponse r = service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("Quelle est l'humidité en salle-02 ?", first.conversationId));
         assertTrue(r.answer.contains("Accès à cette zone non autorisé"), r.answer);
         assertFalse(r.answer.contains("71.0"), "no data from the refused zone");
-        assertEquals("conv-1", r.conversationId);
+        assertEquals(first.conversationId, r.conversationId);
+        assertTrue(service.conversations.find(McpFixtures.CLIENT_SALLE_01.userId(), r.conversationId)
+                .orElseThrow().memory().messages().size() >= 4);
+    }
+
+    @Test
+    void mockModeKeepsItsMcpRetrievalAndSourceMetadataIndependent() {
+        AiChatService service = service(Map.of("AI_MODE", "mock"));
+        service.guidance = new GuidanceIndex(AiConfig.of(Map.of("AI_MODE", "mock"))) {
+            @Override public List<Hit> search(String query, int k) {
+                throw new IllegalStateException("RAG integration unavailable");
+            }
+        };
+
+        AiChatResponse response = service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("humidité relative salle-01", null));
+
+        assertEquals("mock", response.mode);
+        assertTrue(response.sources.contains("Guide température et humidité relative"));
+        assertTrue(response.sourceReferences.stream().anyMatch(hit -> hit.reference().startsWith("Source")));
+    }
+
+    @Test
+    void mockModeRejectsUnknownExpiredAndOtherUsersConversations() {
+        AiChatService service = service(Map.of("AI_MODE", "mock"));
+        ApiException unknown = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("Question", "unknown-id")));
+        assertEquals(404, unknown.getStatus());
+
+        AiChatResponse created = service.chat(McpFixtures.CLIENT_SALLE_01, "token", new AiChatRequest("Question", null));
+        assertEquals(created.conversationId, service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("Suite", created.conversationId)).conversationId);
+        assertEquals(404, assertThrows(ApiException.class, () -> service.chat(McpFixtures.ADMIN, "token",
+                new AiChatRequest("Question", created.conversationId))).getStatus());
+
+        AdjustableClock clock = new AdjustableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        service.conversations = new ConversationStore(10, Duration.ofMinutes(30), 10, clock);
+        ConversationStore.Conversation expiring = service.conversations.create(McpFixtures.CLIENT_SALLE_01.userId());
+        clock.advance(Duration.ofMinutes(31));
+        ApiException expired = assertThrows(ApiException.class, () -> service.chat(McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("Question", expiring.id())));
+        assertEquals(404, expired.getStatus());
+        assertEquals(unknown.getMessage(), expired.getMessage());
+    }
+
+    @Test
+    void unauthenticatedServiceCallsAreRejected() {
+        ApiException error = assertThrows(ApiException.class, () -> service(Map.of("AI_MODE", "mock"))
+                .chat(null, null, new AiChatRequest("Question", null)));
+        assertEquals(401, error.getStatus());
     }
 
     @Test
@@ -83,14 +157,14 @@ class AiChatServiceTest {
         root.addHandler(capture);
         root.setLevel(Level.ALL);
         try {
-            AiChatService failing = service(Map.of("AI_MODE", "openai", "AI_BASE_URL", "http://127.0.0.1:9/v1", "AI_MODEL", "llama",
+            AiChatService failing = service(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "openai", "AI_BASE_URL", "http://127.0.0.1:9/v1", "AI_MODEL", "llama",
                     "AI_API_KEY", key, "MCP_SERVER_URL", "http://127.0.0.1:9/api/mcp"));
             failing.modelFactory = c -> { throw new IllegalStateException("cannot reach model with key " + c.apiKey()); };
             ApiException e = assertThrows(ApiException.class, () -> failing.chat(McpFixtures.ADMIN, "t", new AiChatRequest("Bonjour", null)));
             assertEquals(503, e.getStatus());
             assertFalse(e.getMessage().contains(key));
 
-            AiChatService real = service(Map.of("AI_MODE", "openai", "AI_BASE_URL", "http://127.0.0.1:9/v1", "AI_MODEL", "llama",
+            AiChatService real = service(Map.of("SMART_MUSEUM_ENV", "dev", "AI_MODE", "openai", "AI_BASE_URL", "http://127.0.0.1:9/v1", "AI_MODEL", "llama",
                     "AI_API_KEY", key, "MCP_SERVER_URL", "http://127.0.0.1:9/api/mcp"));
             assertEquals(503, assertThrows(ApiException.class, () -> real.chat(McpFixtures.ADMIN, "t", new AiChatRequest("Bonjour", null))).getStatus());
 
@@ -104,5 +178,15 @@ class AiChatServiceTest {
         }
         assertFalse(logs.isEmpty(), "the failures were logged");
         for (String line : logs) assertFalse(line.contains(key), "key leaked in: " + line);
+    }
+
+    static final class AdjustableClock extends Clock {
+        private Instant current;
+
+        AdjustableClock(Instant current) { this.current = current; }
+        void advance(Duration duration) { current = current.plus(duration); }
+        @Override public ZoneId getZone() { return ZoneId.of("UTC"); }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return current; }
     }
 }

@@ -37,10 +37,14 @@ public class McpToolRegistry {
                 "Dernières mesures (température, humidité relative, pression...) d'une zone autorisée, avec unité, horodatage et fraîcheur.",
                 schema(string("zoneId", "Identifiant de la zone, par exemple salle-01", 64)).set("required", array("zoneId")),
                 (t, a) -> t.getLatestMeasurements(a.get("zoneId").asText()));
+        ObjectNode property = string("property", "Propriété mesurée : temperature, humidity, pressure ou illuminance", 32);
+        ArrayNode supportedProperties = JSON.createArrayNode();
+        MuseumTools.SUPPORTED_PROPERTIES.forEach(supportedProperties::add);
+        property.set("enum", supportedProperties);
         register("getHistoricalMeasurements",
                 "Résumé de l'historique d'un capteur pour une propriété : nombre de points, min, max, moyenne et dernière valeur.",
                 schema(string("deviceId", "Identifiant de l'appareil", 64),
-                        string("property", "Propriété mesurée : temperature, humidity, pressure ou illuminance", 32),
+                        property,
                         dateTime("from", "Début de période, ISO 8601 UTC (facultatif)"),
                         dateTime("to", "Fin de période, ISO 8601 UTC (facultatif)"),
                         integer("limit", "Nombre maximal de points lus (1 à 500, 200 par défaut)", 1, MuseumTools.MAX_HISTORY))
@@ -93,6 +97,8 @@ public class McpToolRegistry {
                     if (!value.isTextual()) errors.add(field.getKey() + " doit être une chaîne");
                     else if (spec.has("maxLength") && value.asText().length() > spec.get("maxLength").asInt())
                         errors.add(field.getKey() + " dépasse " + spec.get("maxLength").asInt() + " caractères");
+                    else if (spec.has("enum") && !contains(spec.get("enum"), value))
+                        errors.add(field.getKey() + " n'est pas une valeur autorisée");
                 }
                 case "integer" -> {
                     if (!value.canConvertToInt() || !value.isIntegralNumber()) errors.add(field.getKey() + " doit être un entier");
@@ -104,6 +110,11 @@ public class McpToolRegistry {
             }
         }
         return errors;
+    }
+
+    private static boolean contains(JsonNode values, JsonNode value) {
+        for (JsonNode candidate : values) if (candidate.equals(value)) return true;
+        return false;
     }
 
     // ---- schema helpers ----------------------------------------------------------------------------

@@ -35,6 +35,7 @@ public class MuseumTools {
     static final Duration FRESH = Duration.ofMinutes(15);
     static final int MAX_ITEMS = 50;
     static final int MAX_HISTORY = 500;
+    static final List<String> SUPPORTED_PROPERTIES = List.of("temperature", "humidity", "pressure", "illuminance");
 
     private final AuthenticatedUser user;
     private final InternalServiceClient services;
@@ -96,8 +97,21 @@ public class MuseumTools {
 
     /** Resume (min, max, moyenne, nombre de points, derniere valeur) de l'historique d'un appareil. */
     public Map<String, Object> getHistoricalMeasurements(String deviceId, String property, String from, String to, int limit) {
-        Device device = call(() -> services.device(deviceId));
-        requireZone(device.zoneId);
+        if (!SUPPORTED_PROPERTIES.contains(property))
+            throw new McpToolException("INVALID", "property doit être temperature, humidity, pressure ou illuminance.");
+        Device device;
+        try {
+            device = call(() -> services.device(deviceId));
+        } catch (McpToolException e) {
+            if ("NOT_FOUND".equals(e.outcome()) || "DENIED".equals(e.outcome())) throw notFoundDevice();
+            throw e;
+        }
+        if (device == null) throw notFoundDevice();
+        try {
+            requireZone(device.zoneId);
+        } catch (McpToolException e) {
+            throw notFoundDevice();
+        }
         String parsedFrom = instant(from, "from"), parsedTo = instant(to, "to");
         int capped = Math.max(1, Math.min(limit, MAX_HISTORY));
         List<Measurement> points = call(() -> services.history(deviceId, property, parsedFrom, parsedTo, capped));
@@ -187,6 +201,10 @@ public class MuseumTools {
         } catch (ApiException e) {
             throw McpToolException.denied();
         }
+    }
+
+    private static McpToolException notFoundDevice() {
+        return new McpToolException("NOT_FOUND", "Appareil introuvable.");
     }
 
     /** Traduit les erreurs des services internes en refus clairs, sans trace Java. */

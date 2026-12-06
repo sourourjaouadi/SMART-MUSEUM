@@ -71,17 +71,25 @@ public class AiConfig {
         Optional<Mode> mode = mode();
         if (mode.isEmpty()) return Optional.of("AI_MODE must be mock, ollama or openai");
         if (mode.get() == Mode.MOCK) return Optional.empty();
-        if (!isUrl(baseUrl())) return Optional.of("AI_BASE_URL must be an http(s) URL");
+        if (providerUrl() == null) return Optional.of("AI_BASE_URL must be a valid HTTP(S) URL without credentials, query or fragment");
         if (model() == null) return Optional.of("AI_MODEL is required");
         if (mode.get() == Mode.OPENAI && apiKey() == null) return Optional.of("AI_API_KEY is required in openai mode");
-        if (!isUrl(mcpServerUrl())) return Optional.of("MCP_SERVER_URL must be the public URL of /api/mcp");
+        String profile = value("SMART_MUSEUM_ENV");
+        if (profile == null) return Optional.of("SMART_MUSEUM_ENV must be dev or prod for remote AI mode");
+        profile = profile.toLowerCase(Locale.ROOT);
+        if (!profile.equals("dev") && !profile.equals("prod"))
+            return Optional.of("SMART_MUSEUM_ENV must be dev or prod for remote AI mode");
+        URI mcpUrl = mcpUrl();
+        if (mcpUrl == null) return Optional.of("MCP_SERVER_URL must be a valid HTTP(S) URL without credentials, query or fragment");
+        if (profile.equals("prod") && !"https".equalsIgnoreCase(mcpUrl.getScheme()))
+            return Optional.of("MCP_SERVER_URL must use HTTPS in prod");
         return Optional.empty();
     }
 
     /** Description sans secret, pour les journaux. */
     public String describe() {
-        return "mode=" + modeName() + ", model=" + nullToDash(model()) + ", baseUrl=" + nullToDash(baseUrl())
-                + ", embeddingModel=" + nullToDash(embeddingModel()) + ", mcpServerUrl=" + nullToDash(mcpServerUrl())
+        return "mode=" + modeName() + ", model=" + nullToDash(model()) + ", baseUrl=" + urlOrigin(baseUrl())
+                + ", embeddingModel=" + nullToDash(embeddingModel()) + ", mcpServerUrl=" + urlOrigin(mcpServerUrl())
                 + ", apiKey=" + (apiKey() == null ? "unset" : "set");
     }
 
@@ -95,13 +103,39 @@ public class AiConfig {
         return v == null || v.isBlank() ? null : v.trim();
     }
 
-    private static boolean isUrl(String value) {
-        if (value == null) return false;
+    private URI providerUrl() {
+        return httpUrl(baseUrl());
+    }
+
+    private URI mcpUrl() {
+        return httpUrl(mcpServerUrl());
+    }
+
+    private static URI httpUrl(String value) {
+        if (value == null) return null;
         try {
             URI uri = URI.create(value);
-            return uri.getHost() != null && ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()));
+            int port = uri.getPort();
+            if (uri.getHost() == null || uri.getRawAuthority() == null || uri.getRawAuthority().endsWith(":")
+                    || !("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                    || uri.getRawUserInfo() != null
+                    || uri.getRawQuery() != null
+                    || uri.getRawFragment() != null
+                    || (port != -1 && (port < 1 || port > 65535))) return null;
+            return uri;
         } catch (IllegalArgumentException e) {
-            return false;
+            return null;
+        }
+    }
+
+    private static String urlOrigin(String value) {
+        if (value == null) return "-";
+        try {
+            URI uri = URI.create(value);
+            if (uri.getScheme() == null || uri.getHost() == null) return "invalid";
+            return uri.getScheme() + "://" + uri.getHost() + (uri.getPort() == -1 ? "" : ":" + uri.getPort());
+        } catch (IllegalArgumentException e) {
+            return "invalid";
         }
     }
 

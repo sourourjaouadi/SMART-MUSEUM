@@ -100,6 +100,13 @@ sont calculés par le même fournisseur que le modèle et stockés dans un `InMe
 mode mock, sans modèle d'embedding ou en cas d'erreur, la recherche passe à un **score par mots-clés**
 (insensible aux accents) et fonctionne donc toujours.
 
+L'interface existante `GuidanceIndex.search(query, k)` renvoie des `Hit` (`title`, `reference`, `text`,
+`score`). En mode `ollama`/`openai`, l'assistant passe jusqu'à cinq extraits récupérés au modèle et
+retourne leurs métadonnées dans `sourceReferences` (le champ `sources` conserve ses titres existants).
+Sans extrait, le modèle est explicitement averti de ne pas inventer de faits propres au musée ; une
+défaillance de récupération est journalisée sans détails internes et suit le même chemin sans contexte.
+Le mode `mock` garde la recherche existante par outil MCP.
+
 ## 5. Assistant (`POST /api/ai/chat`)
 
 Requête : `{"message": "...", "conversationId": "..."}`, avec un message de 1 à 1000 caractères et un
@@ -112,13 +119,15 @@ Requête : `{"message": "...", "conversationId": "..."}`, avec un message de 1 �
 
 | `AI_MODE` | Fonctionnement |
 |---|---|
-| `mock` (défaut) | Aucun modèle. Appelle réellement `listMyZones`, `getLatestMeasurements` et `searchApprovedGuidance` par le protocole MCP, en mémoire, puis formate une réponse fixe. Fonctionne sans Internet : tests, CI et plan B de la démo. Une salle citée dans la question et non autorisée produit un refus expliqué. |
-| `ollama` | `OllamaChatModel` (`AI_BASE_URL`, `AI_MODEL`), par exemple Llama 3 sur une machine avec GPU |
-| `openai` | `OpenAiChatModel` vers une API compatible OpenAI qui sert un Llama hébergé (`AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`) |
+| `mock` (défaut) | Aucun modèle et aucune configuration distante requise. Appelle réellement `listMyZones`, `getLatestMeasurements` et `searchApprovedGuidance` par le protocole MCP, en mémoire, puis formate une réponse fixe. Fonctionne sans Internet : tests, CI et plan B de la démo. Une salle citée dans la question et non autorisée produit un refus expliqué. |
+| `ollama` | `OllamaChatModel` (`AI_BASE_URL`, `AI_MODEL`), par exemple une instance Ollama accessible sur le réseau. `AI_API_KEY` n'est pas requis. |
+| `openai` | `OpenAiChatModel` vers une API compatible OpenAI (`AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`), qui peut servir un modèle hébergé compatible. La clé est obligatoire et reste dans la configuration serveur. |
 
 - **Outils** : en modes `ollama` et `openai`, ils viennent du **client MCP de LangChain4j** (`StreamableHttpMcpTransport`) vers `MCP_SERVER_URL`, avec `Authorization: Bearer <JWT de l'utilisateur>`.
-- **Mémoire** : les 10 derniers messages par utilisateur et par `conversationId`, en mémoire, avec une expiration après 30 minutes d'inactivité.
+- **Conversations** : sans `conversationId`, l'API crée un identifiant opaque. Pour continuer, le client renvoie cet identifiant ; il est lié à l'utilisateur authentifié et n'est jamais accepté depuis le corps comme identité utilisateur. Un identifiant inconnu, expiré ou appartenant à un autre utilisateur renvoie le même `404`.
+- **Mémoire** : les 10 derniers messages par conversation ; expiration après 30 minutes d'inactivité et maximum de 1000 conversations en mémoire (la moins récemment utilisée est évincée à capacité). Les sessions sont perdues au redémarrage et ne sont pas partagées entre instances WildFly.
 - **Délais** : 30 s pour le modèle, 20 s pour chaque appel MCP. Si le modèle est indisponible ou mal configuré, la réponse est **503** avec `{"error":"AI_UNAVAILABLE", ...}`.
+- **Échec fournisseur** : erreur de connexion, délai dépassé, échec d'initialisation ou réponse fournisseur invalide produit une réponse générique `503 AI_UNAVAILABLE`. Les détails internes, clés et jetons ne sont pas renvoyés ni consignés. Le mode `mock` reste indépendant du fournisseur et peut être sélectionné comme solution de démonstration.
 - **Prompt système** : en français. Il impose les sections « Mesures observées » et « Recommandations », l'usage exclusif des outils, l'indication des données anciennes et l'absence d'action.
 
 Le serveur de production (2 vCPU, 3,7 Go) ne peut pas exécuter Llama : le modèle est toujours appelé à distance.
@@ -134,14 +143,24 @@ Les variables sont lues par WildFly, donc dans `/etc/smart-museum/prod.env` en p
 ou dans `middleware/config/dev.env` en DEV :
 
 ```properties
+SMART_MUSEUM_ENV=prod        # shared runtime profile: dev | prod
 AI_MODE=mock                 # mock | ollama | openai
-AI_BASE_URL=                 # e.g. http://<gpu-host>:11434 (ollama) or https://<provider>/v1 (openai)
-AI_MODEL=                    # e.g. llama3.2 or llama-3.3-70b-instruct
-AI_API_KEY=                  # secret, openai mode only; never in Git, never logged
+AI_BASE_URL=                 # required remotely; e.g. http://<ollama-host>:11434 or https://<provider>/v1
+AI_MODEL=                    # required remotely; provider-specific model identifier
+AI_API_KEY=                  # required for openai only; secret, never in Git or logs
 AI_EMBEDDING_MODEL=          # optional, e.g. nomic-embed-text
 MCP_SERVER_URL=https://api.smartmuseum-iot.me/api/mcp
 MCP_ALLOWED_ORIGINS=         # default: CORS_ALLOWED_ORIGINS
 ```
+
+For remote AI modes (`ollama` or `openai`), `SMART_MUSEUM_ENV` must be the existing runtime profile
+`dev` or `prod`. `MCP_SERVER_URL` must be a valid HTTP(S) URL; production requires HTTPS, while HTTP
+is accepted only in the explicit `dev` profile. Missing or invalid remote MCP configuration makes
+assistant requests fail with 503; the application does not downgrade HTTPS. `AI_BASE_URL` must be a
+valid HTTP(S) URL without embedded credentials, query or fragment. Ollama requires `AI_BASE_URL`
+and `AI_MODEL`; OpenAI-compatible mode additionally requires `AI_API_KEY`. Missing or invalid
+provider configuration fails with 503, not mock mode. Mock mode does not require or use the remote
+provider or configured MCP URL.
 
 Au démarrage, une ligne de journal décrit la configuration sans le secret (`apiKey=set` ou `unset`).
 Une configuration incomplète donne un avertissement, puis des réponses 503.
@@ -175,7 +194,8 @@ Tests JUnit du module `api` (sans réseau, à part 127.0.0.1) :
 |---|---|
 | `McpServerTest` | `initialize`, `tools/list` et schémas ; zone autorisée ou refusée (EF-12) avec l'audit ; erreurs `-32700`, `-32600`, `-32601`, `-32602` ; révision 2026-07-28 (`server/discover`, en-têtes, `-32020`, `-32022`) |
 | `AiMcpSecurityBindingTest` | `/api/mcp` et `/api/ai/chat` liés au filtre JWT (401 sans jeton) ; aucun outil d'écriture |
-| `AiChatServiceTest` | Mode mock (sections, `toolsUsed`, sources, refus d'une autre salle) ; validations ; 503 ; **aucune valeur de `AI_API_KEY` dans les journaux** |
+| `AiChatServiceTest` | Mode mock (sections, `toolsUsed`, sources, refus d'une autre salle) ; création/continuation, isolation utilisateur, expiration ; validations ; 503 ; **aucune valeur de `AI_API_KEY` dans les journaux** |
+| `ConversationStoreTest` | Isolation des utilisateurs, fenêtre de messages, expiration et éviction LRU |
 | `GuidanceIndexTest` | « humidité relative » renvoie la fiche température et humidité (EF-11) ; repli par mots-clés |
 | `McpLangChain4jInteropTest` | Le **vrai client MCP LangChain4j** contre notre serveur en HTTP local (négociation, `tools/list`, `tools/call`, refus), puis la chaîne complète de l'assistant avec un modèle factice qui appelle des outils |
 
