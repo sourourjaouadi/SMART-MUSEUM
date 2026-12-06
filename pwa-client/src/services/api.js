@@ -476,7 +476,7 @@ export function createApiClient({
   };
 }
 
-const ASSISTANT_MODES = new Set(['ollama', 'openai', 'mock']);
+const ASSISTANT_MODES = new Set(['ollama', 'openai', 'gemini', 'mock']);
 
 function validateAssistantResponse(payload) {
   const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');

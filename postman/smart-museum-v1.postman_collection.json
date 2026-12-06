@@ -760,7 +760,7 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('statut 200', function () { pm.response.to.have.status(200); });",
-                  "pm.test('mesures puis recommandations', function () { const r = pm.response.json(); pm.expect(r.answer).to.include('Mesures observées'); pm.expect(r.toolsUsed).to.be.an('array'); pm.expect(['ollama','openai','mock']).to.include(r.mode); });"
+                  "pm.test('mesures puis recommandations', function () { const r = pm.response.json(); pm.expect(r.answer).to.include('Mesures observées'); pm.expect(r.toolsUsed).to.be.an('array'); pm.expect(['ollama','openai','gemini','mock']).to.include(r.mode); });"
                 ]
               }
             }

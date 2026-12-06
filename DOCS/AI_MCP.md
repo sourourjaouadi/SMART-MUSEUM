@@ -13,7 +13,7 @@ aucune action. Il ne remplace pas le conservateur.
 ```mermaid
 flowchart LR
     PWA["PWA client<br/>AssistantPanel"] -->|"POST /api/ai/chat + JWT"| CHAT["AiChatResource<br/>AiChatService (LangChain4j)"]
-    CHAT -->|"chat"| LLM["Modèle Llama distant<br/>Ollama ou API compatible OpenAI"]
+    CHAT -->|"chat"| LLM["Modèle distant<br/>Ollama, API compatible OpenAI<br/>ou Google Gemini"]
     CHAT -->|"client MCP LangChain4j<br/>Streamable HTTP + JWT de l'utilisateur"| MCP["POST /api/mcp<br/>McpResource (@UserAuthenticated)"]
     INSPECTOR["MCP Inspector / Claude Desktop<br/>+ JWT"] -->|"JSON-RPC 2.0"| MCP
     MCP --> TOOLS["McpToolRegistry → MuseumTools<br/>requireZone sur chaque appel"]
@@ -102,7 +102,7 @@ mode mock, sans modèle d'embedding ou en cas d'erreur, la recherche passe à un
 (insensible aux accents) et fonctionne donc toujours.
 
 L'interface existante `GuidanceIndex.search(query, k)` renvoie des `Hit` (`title`, `reference`, `text`,
-`score`). En mode `ollama`/`openai`, l'assistant passe jusqu'à cinq extraits récupérés au modèle et
+`score`). En mode `ollama`/`openai`/`gemini`, l'assistant passe jusqu'à cinq extraits récupérés au modèle et
 retourne leurs métadonnées dans `sourceReferences` (le champ `sources` conserve ses titres existants).
 Sans extrait, le modèle est explicitement averti de ne pas inventer de faits propres au musée ; une
 défaillance de récupération est journalisée sans détails internes et suit le même chemin sans contexte.
@@ -277,8 +277,9 @@ gardent la forme commune `{"error":"<code>","message":"<message>"}` ; `400 INVAL
 | `mock` (défaut) | Aucun modèle et aucune configuration distante requise. Appelle réellement `listMyZones`, `getLatestMeasurements` et `searchApprovedGuidance` par le protocole MCP, en mémoire, puis formate une réponse fixe. Fonctionne sans Internet : tests, CI et plan B de la démo. Une salle citée dans la question et non autorisée produit un refus expliqué. |
 | `ollama` | `OllamaChatModel` (`AI_BASE_URL`, `AI_MODEL`), par exemple une instance Ollama accessible sur le réseau. `AI_API_KEY` n'est pas requis. |
 | `openai` | `OpenAiChatModel` vers une API compatible OpenAI (`AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`), qui peut servir un modèle hébergé compatible. La clé est obligatoire et reste dans la configuration serveur. |
+| `gemini` | `GoogleAiGeminiChatModel` vers Google AI (`AI_API_KEY` obligatoire, `AI_MODEL` par défaut `gemini-2.5-flash`, `AI_BASE_URL` par défaut `https://generativelanguage.googleapis.com/v1beta`). La sortie est bornée (1024 jetons, température 0,2) et aucun repli silencieux vers `mock` n'a lieu. |
 
-- **Outils** : en modes `ollama` et `openai`, ils viennent du **client MCP de LangChain4j** (`StreamableHttpMcpTransport`) vers `MCP_SERVER_URL`, avec `Authorization: Bearer <JWT de l'utilisateur>`.
+- **Outils** : en modes `ollama`, `openai` et `gemini`, ils viennent du **client MCP de LangChain4j** (`StreamableHttpMcpTransport`) vers `MCP_SERVER_URL`, avec `Authorization: Bearer <JWT de l'utilisateur>`.
 - **Conversations** : sans `conversationId`, l'API crée un identifiant opaque. Pour continuer, le client renvoie cet identifiant ; il est lié à l'utilisateur authentifié et n'est jamais accepté depuis le corps comme identité utilisateur. Un identifiant inconnu, expiré ou appartenant à un autre utilisateur renvoie le même `404`.
 - **Mémoire persistante** : les conversations sont stockées dans la collection MongoDB `ai_conversations`, dans la base déjà configurée pour le middleware. Les 10 derniers messages sont conservés ; l'expiration d'inactivité est de 30 minutes et le nombre actif est plafonné à 1000 (la conversation active la moins récemment utilisée est évincée si possible). MongoDB dispose d'un index TTL et l'API vérifie aussi l'expiration dans ses requêtes. Les tours sont verrouillés pendant leur traitement et l'historique n'est enregistré qu'après un tour réussi. Les références de sources restent attachées à leur message assistant après redémarrage.
 - **Délais** : 30 s pour le modèle, 20 s pour chaque appel MCP. Si le modèle est indisponible ou mal configuré, la réponse est **503** avec `{"error":"AI_UNAVAILABLE", ...}`.
@@ -287,7 +288,7 @@ gardent la forme commune `{"error":"<code>","message":"<message>"}` ; `400 INVAL
 
 Le serveur de production (2 vCPU, 3,7 Go) ne peut pas exécuter Llama : le modèle est toujours appelé à distance.
 
-**Dépendances** : LangChain4j 1.24.1 (`langchain4j`, `-ollama`, `-open-ai`, `-mcp` 1.24.1-beta34)
+**Dépendances** : LangChain4j 1.24.1 (`langchain4j`, `-ollama`, `-open-ai`, `-google-ai-gemini`, `-mcp` 1.24.1-beta34)
 et le pilote MongoDB Sync 5.13.0 sont déclarés dans `middleware/api/pom.xml` et empaquetés dans le WAR.
 L'API utilise les mêmes variables et la même base MongoDB que le middleware ; son WAR crée son propre pool
 de connexions, car les applications CORE, IAM et API sont déployées séparément.
@@ -301,11 +302,11 @@ ou dans `middleware/config/dev.env` en DEV :
 
 ```properties
 SMART_MUSEUM_ENV=prod        # shared runtime profile: dev | prod
-AI_MODE=mock                 # mock | ollama | openai
-AI_BASE_URL=                 # required remotely; e.g. http://<ollama-host>:11434 or https://<provider>/v1
-AI_MODEL=                    # required remotely; provider-specific model identifier
-AI_API_KEY=                  # required for openai only; secret, never in Git or logs
-AI_EMBEDDING_MODEL=          # optional, e.g. nomic-embed-text
+AI_MODE=mock                 # mock | ollama | openai | gemini
+AI_BASE_URL=                 # ollama/openai: required; gemini: optional (Google endpoint by default)
+AI_MODEL=                    # provider model; gemini defaults to gemini-2.5-flash
+AI_API_KEY=                  # required for openai and gemini; secret, never in Git or logs
+AI_EMBEDDING_MODEL=          # optional, e.g. nomic-embed-text or gemini-embedding-001
 MCP_SERVER_URL=https://api.smartmuseum-iot.me/api/mcp
 MCP_ALLOWED_ORIGINS=         # default: CORS_ALLOWED_ORIGINS
 JNOSQL_MONGODB_HOST=<host:port partagé avec CORE>
@@ -321,14 +322,85 @@ La persistance des conversations réutilise `SMART_MUSEUM_ENV` et les paramètre
 La configuration DEV doit pointer vers le sandbox MongoDB déjà prévu ; aucune nouvelle base ou aucun nouveau
 déploiement n'est créé. Sans configuration valide ou si MongoDB est indisponible, l'API répond `503 AI_UNAVAILABLE`.
 
-For remote AI modes (`ollama` or `openai`), `SMART_MUSEUM_ENV` must be the existing runtime profile
-`dev` or `prod`. `MCP_SERVER_URL` must be a valid HTTP(S) URL; production requires HTTPS, while HTTP
-is accepted only in the explicit `dev` profile. Missing or invalid remote MCP configuration makes
-assistant requests fail with 503; the application does not downgrade HTTPS. `AI_BASE_URL` must be a
-valid HTTP(S) URL without embedded credentials, query or fragment. Ollama requires `AI_BASE_URL`
-and `AI_MODEL`; OpenAI-compatible mode additionally requires `AI_API_KEY`. Missing or invalid
-provider configuration fails with 503, not mock mode. Mock mode does not require or use the remote
-provider or configured MCP URL.
+For remote AI modes (`ollama`, `openai` or `gemini`), `SMART_MUSEUM_ENV` must be the existing runtime
+profile `dev` or `prod`. `MCP_SERVER_URL` must be a valid HTTP(S) URL; production requires HTTPS,
+while HTTP is accepted only in the explicit `dev` profile. Missing or invalid remote MCP
+configuration makes assistant requests fail with 503; the application does not downgrade HTTPS.
+`AI_BASE_URL` must be a valid HTTP(S) URL without embedded credentials, query or fragment. Ollama
+requires `AI_BASE_URL` and `AI_MODEL`; OpenAI-compatible mode additionally requires `AI_API_KEY`.
+Gemini requires only `AI_API_KEY`: `AI_MODEL` defaults to `gemini-2.5-flash`, `AI_BASE_URL` defaults
+to `https://generativelanguage.googleapis.com/v1beta`, and a configured `AI_MODEL` must be a valid
+Gemini model identifier. Missing or invalid provider configuration fails with 503, not mock mode.
+Mock mode does not require or use the remote provider or configured MCP URL.
+
+### Fournisseur Google Gemini
+
+Le mode réel `gemini` utilise le SDK officiel via `langchain4j-google-ai-gemini` (même BOM 1.24.1)
+et `GoogleAiGeminiChatModel`. Il n'y a **aucune clé en dur** : le secret est lu uniquement dans
+`AI_API_KEY` (variable d'environnement du processus WildFly), n'est jamais journalisé
+(`apiKey=set`/`unset`) et n'apparaît jamais dans une réponse d'erreur.
+
+Configuration locale minimale (fichier `dev.env` non versionné) :
+
+```properties
+SMART_MUSEUM_ENV=dev
+AI_MODE=gemini
+AI_API_KEY=<clé Gemini locale>
+MCP_SERVER_URL=http://localhost:8080/api/mcp
+# Facultatif : AI_MODEL=gemini-2.5-flash (défaut)
+# Facultatif : AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta (défaut)
+# Facultatif : AI_EMBEDDING_MODEL=gemini-embedding-001
+```
+
+Paramètres du modèle : température `0.2`, sortie maximale `1024` jetons, délai `30 s`, aucun retry
+caché (`maxRetries(0)`), journaux de requête/réponse désactivés. Ces bornes évitent les réponses
+longues, les attentes non bornées et les appels facturés en double. En mode `gemini`, les embeddings
+RAG utilisent Gemini lorsque `AI_EMBEDDING_MODEL` est défini ; sinon la recherche par mots-clés reste
+disponible et le mode `mock` n'est jamais utilisé comme repli.
+
+Les modèles Gemini 3 exigent que la « thought signature » renvoyée avec un appel d'outil soit
+rejouée au tour suivant. Le constructeur active donc `returnThinking(true)` et `sendThinking(true)` :
+sans ces options, le deuxième aller-retour (résultat MCP → modèle) est rejeté par Google en HTTP 400
+`Function call is missing a thought_signature`.
+
+Au démarrage, la ligne de journal indique `mode=gemini, provider=google-gemini, model=…,
+baseUrl=…, apiKey=set` sans le secret. Après modification de `dev.env` ou `prod.env`, redémarrer
+WildFly (`systemctl restart smart-museum-wildfly`) : les variables ne sont pas relues à chaud.
+
+Test réel optionnel (hors suite Maven normale, jamais exécuté en CI sans clé) :
+
+```powershell
+$env:AI_API_KEY = $env:GEMINI_API_KEY   # ou définir AI_API_KEY dans le shell
+$env:AI_MODEL = "gemini-2.5-flash"       # facultatif
+mvn -pl api -am -Dtest=GeminiSmokeTest -Dgemini.smoke=true test
+```
+
+Le test vérifie un appel modèle non vide puis le flux assistant complet (outil MCP, contexte RAG,
+historique, `mode=gemini`). Il échoue clairement si le fournisseur est indisponible et n'affiche
+jamais la clé. Sans `-Dgemini.smoke=true`, la classe est entièrement ignorée par la suite standard ;
+les tests fournisseur ordinaires (`GeminiProviderTest`) utilisent un serveur HTTP local simulé, sans
+Internet ni quota.
+
+**Quota gratuit et limites Google** : le palier gratuit de l'API Gemini impose des limites de débit
+et un quota journalier par modèle ; un dépassement renvoie HTTP 429 et l'API répond
+`503 AI_UNAVAILABLE` sans exposer le quota. Les modèles et paliers évoluent : un modèle listé par
+`ListModels` peut être refusé pour une clé récente (`404`, « no longer available to new users »).
+Dans ce cas, choisir explicitement un modèle autorisé pour la clé, par exemple
+`AI_MODEL=gemini-3.5-flash-lite` ou `AI_MODEL=gemini-flash-latest`, puis redémarrer. Aucun repli
+automatique de modèle ou vers `mock` n'est effectué.
+
+**Dépannage** :
+
+| Symptôme | Cause probable | Action |
+|---|---|---|
+| `503 AI_UNAVAILABLE` au démarrage ou au premier appel | `AI_API_KEY` absente, `AI_MODE` invalide, `SMART_MUSEUM_ENV`/`MCP_SERVER_URL` manquant | Lire l'avertissement de démarrage (sans secret) et compléter `dev.env`/`prod.env` |
+| HTTP 400 « API key not valid » | Clé révoquée ou copiée avec des espaces | Régénérer la clé dans Google AI Studio, la remettre dans le gestionnaire de secrets |
+| HTTP 404 « model … is no longer available » | Modèle retiré pour les nouvelles clés | Définir `AI_MODEL` sur un modèle autorisé et redémarrer |
+| HTTP 429 | Quota gratuit ou débit dépassé | Attendre, réduire la fréquence, ou activer la facturation côté Google |
+| HTTP 400 « missing a thought_signature » | Version de LangChain4j sans `sendThinking`/`returnThinking` | Conserver les options du constructeur Gemini de `AiChatService` |
+| Délai dépassé | Réseau, proxy ou modèle lent | Vérifier l'accès sortant HTTPS vers `generativelanguage.googleapis.com` ; le délai est borné à 30 s |
+
+Ne jamais journaliser la clé ni la placer dans `openapi.yaml`, la PWA ou un fichier versionné.
 
 Au démarrage, une ligne de journal décrit la configuration sans le secret (`apiKey=set` ou `unset`).
 Une configuration incomplète donne un avertissement, puis des réponses 503.
@@ -363,6 +435,7 @@ Tests JUnit du module `api` (sans réseau, à part 127.0.0.1) :
 | `McpServerTest` | `initialize`, `tools/list` et schémas ; zone autorisée ou refusée (EF-12) avec l'audit ; erreurs `-32700`, `-32600`, `-32601`, `-32602` ; révision 2026-07-28 (`server/discover`, en-têtes, `-32020`, `-32022`) |
 | `AiMcpSecurityBindingTest` | `/api/mcp` et `/api/ai/chat` liés au filtre JWT (401 sans jeton) ; aucun outil d'écriture |
 | `AiChatServiceTest` | Mode mock (sections, `toolsUsed`, sources, refus d'une autre salle) ; création/continuation, isolation utilisateur, expiration ; validations ; 503, y compris si le stockage est indisponible ; **aucune valeur de `AI_API_KEY` dans les journaux** |
+| `GeminiProviderTest` | Fournisseur Gemini simulé (HTTP local) : configuration valide, clé absente, modèle invalide, 401, 429, délai, fournisseur injoignable, réponse non vide ; flux assistant complet avec outil MCP + RAG et historique ; mock sans clé ; jamais de repli vers mock après un échec |
 | `ConversationStoreTest` | Persistance après reconstruction du store, isolation, expiration, fenêtre de 10 messages, rollback, exclusion des tours concurrents et plafond de 1000 conversations |
 | `MongoConversationPersistenceTest` | Création des index d'appartenance et TTL de 30 minutes |
 | `MongoConversationPersistenceIntegrationTest` | Tests MongoDB réels (opt-in) : reconstruction, propriété, expiration, limite d'historique et tours concurrents ; exige le sandbox DEV local |
@@ -370,11 +443,15 @@ Tests JUnit du module `api` (sans réseau, à part 127.0.0.1) :
 | `GuidanceIndexTest` | « humidité relative » renvoie la fiche température et humidité (EF-11) ; repli par mots-clés |
 | `McpLangChain4jInteropTest` | Le **vrai client MCP LangChain4j** contre notre serveur en HTTP local (négociation, `tools/list`, `tools/call`, refus), puis la chaîne complète de l'assistant avec un modèle factice qui appelle des outils |
 
-PWA : Vitest (`assistant-panel.component.test.jsx`) et Node (`services/assistant.test.js`).
+| `GeminiSmokeTest` | **Opt-in** (`-Dgemini.smoke=true`) appel réel Google Gemini : réponse non vide, flux assistant complet, `mode=gemini`, journal sans secret. Ignoré par la suite standard. |
+
+PWA : Vitest (`assistant-panel.component.test.jsx`) et Node (`services/assistant.test.js`) ; le mode
+`gemini` est accepté par la validation de contrat de la PWA et par `contracts/openapi.yaml`.
 
 ## 10. Limites
 
 - Pas d'outil d'alertes tant que le module d'alertes n'existe pas.
 - Les tests unitaires n'exigent pas MongoDB. Les tests d'intégration sont opt-in avec `-Dmongo.integration=true` et refusent tout profil/base hors sandbox DEV (`localhost:27018`, `museum_m2_sandbox`). Aucun serveur MongoDB réel n'est lancé par la suite par défaut.
-- La qualité des réponses en modes `ollama` et `openai` dépend du modèle choisi. Le modèle doit savoir appeler des outils (« tool calling »).
+- La qualité des réponses en modes `ollama`, `openai` et `gemini` dépend du modèle choisi. Le modèle doit savoir appeler des outils (« tool calling »).
+- Le mode `gemini` réel exige une clé et un accès sortant à `generativelanguage.googleapis.com`. Le modèle par défaut `gemini-2.5-flash` peut être retiré pour les nouvelles clés Google : la configuration doit alors définir `AI_MODEL` explicitement (aucun repli automatique).
 - Le démarrage réel du WAR sur WildFly 42 avec LangChain4j se vérifie sur le serveur : le build et les tests locaux ne lancent pas WildFly.

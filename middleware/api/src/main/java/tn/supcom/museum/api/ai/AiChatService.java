@@ -18,6 +18,7 @@ import dev.langchain4j.mcp.client.McpClient;
 import dev.langchain4j.mcp.client.transport.http.StreamableHttpMcpTransport;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.googleai.GoogleAiGeminiChatModel;
 import dev.langchain4j.model.ollama.OllamaChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.service.AiServices;
@@ -51,9 +52,10 @@ import java.util.regex.Pattern;
 /**
  * Assistant de conservation preventive. Toutes les donnees passent par le serveur MCP :
  * <ul>
- *   <li>ollama / openai : LangChain4j {@link AiServices} avec un modele distant (Llama via Ollama ou une
- *       API compatible OpenAI) et les outils du client MCP LangChain4j (Streamable HTTP) pointant vers
- *       MCP_SERVER_URL, avec le JWT de l'utilisateur : le serveur MCP revalide le jeton et filtre chaque
+ *   <li>ollama / openai / gemini : LangChain4j {@link AiServices} avec un modele distant (Llama via
+ *       Ollama, une API compatible OpenAI, ou Google Gemini) et les outils du client MCP LangChain4j
+ *       (Streamable HTTP) pointant vers MCP_SERVER_URL, avec le JWT de l'utilisateur : le serveur MCP
+ *       revalide le jeton et filtre chaque
  *       outil par role et zones ;</li>
  *   <li>mock : aucun modele ; appelle reellement listMyZones, getLatestMeasurements et
  *       searchApprovedGuidance par le protocole MCP (JSON-RPC, en memoire) et formate une reponse fixe.</li>
@@ -406,11 +408,33 @@ public class AiChatService {
     }
 
     static ChatModel buildModel(AiConfig config) {
+        return buildModel(config, AiConfig.TIMEOUT);
+    }
+
+    /** Timeout is injectable so provider tests can fail fast without waiting 30 seconds. */
+    static ChatModel buildModel(AiConfig config, Duration timeout) {
         return switch (config.mode().orElseThrow()) {
             case OLLAMA -> OllamaChatModel.builder().baseUrl(config.baseUrl()).modelName(config.model())
-                    .timeout(AiConfig.TIMEOUT).build();
+                    .timeout(timeout).build();
             case OPENAI -> OpenAiChatModel.builder().baseUrl(config.baseUrl()).apiKey(config.apiKey())
-                    .modelName(config.model()).timeout(AiConfig.TIMEOUT).build();
+                    .modelName(config.model()).timeout(timeout).build();
+            case GEMINI -> GoogleAiGeminiChatModel.builder()
+                    .apiKey(config.apiKey())
+                    .baseUrl(config.effectiveBaseUrl())
+                    .modelName(config.model())
+                    .temperature(AiConfig.TEMPERATURE)
+                    .maxOutputTokens(AiConfig.MAX_OUTPUT_TOKENS)
+                    .timeout(timeout)
+                    // Gemini 3 function calling requires the thought signature returned by the model to be
+                    // replayed with each function call. LangChain4j only keeps and sends it when both flags
+                    // are enabled; without them the second tool round-trip is rejected with HTTP 400.
+                    .returnThinking(true)
+                    .sendThinking(true)
+                    // No hidden retries: quota, authentication and timeout failures stay visible and bounded.
+                    .maxRetries(0)
+                    .logRequests(false)
+                    .logResponses(false)
+                    .build();
             case MOCK -> throw new IllegalStateException("no model in mock mode");
         };
     }

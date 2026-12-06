@@ -442,7 +442,7 @@ components:
         answer: { type: string }
         toolsUsed: { type: array, items: { type: string } }
         sources: { type: array, items: { type: string } }
-        mode: { type: string, enum: [ollama, openai, mock] }
+        mode: { type: string, enum: [ollama, openai, gemini, mock] }
         conversationId: { type: string }
     JsonRpcRequest:
       type: object

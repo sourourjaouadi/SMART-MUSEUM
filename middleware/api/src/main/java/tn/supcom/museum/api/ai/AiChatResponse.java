@@ -8,7 +8,7 @@ package tn.supcom.museum.api.ai;
 
 import java.util.List;
 
-/** Reponse de l'assistant : texte, outils MCP utilises, guides cites, mode (ollama, openai, mock). */
+/** Reponse de l'assistant : texte, outils MCP utilises, guides cites, mode (ollama, openai, gemini, mock). */
 public class AiChatResponse {
     public String answer = "";
     public List<String> toolsUsed = List.of();

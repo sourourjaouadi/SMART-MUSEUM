@@ -54,6 +54,23 @@ test('askAssistant posts the question with the bearer token to /api/ai/chat', as
   clearSession();
 });
 
+test('accepts the real Gemini response mode in the assistant contract', async () => {
+  saveSession({
+    accessToken: 'jwt-gemini',
+    tokenType: 'Bearer',
+    expiresIn: 900,
+    user: { userId: 'u', name: 'Client', email: 'client@example.org', role: 'CLIENT', status: 'active', zoneIds: ['salle-01'] },
+  });
+  const client = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async () => jsonResponse({ ...reply, mode: 'gemini' }),
+  });
+
+  const result = await client.askAssistant('Climat en salle-01 ?', null);
+  assert.equal(result.mode, 'gemini');
+  clearSession();
+});
+
 test('lists, retrieves and deletes authenticated conversations through the API contract', async () => {
   clearSession();
   saveSession({

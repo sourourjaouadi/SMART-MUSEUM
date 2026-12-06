@@ -10,6 +10,7 @@ import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
+import dev.langchain4j.model.googleai.GoogleAiEmbeddingModel;
 import dev.langchain4j.model.ollama.OllamaEmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
 import dev.langchain4j.store.embedding.EmbeddingMatch;
@@ -180,13 +181,15 @@ public class GuidanceIndex {
         if (embeddingsTried) return;
         embeddingsTried = true;
         if (config == null || config.mode().orElse(AiConfig.Mode.MOCK) == AiConfig.Mode.MOCK
-                || config.embeddingModel() == null || config.baseUrl() == null) return;
+                || config.embeddingModel() == null || config.effectiveBaseUrl() == null) return;
         try {
             EmbeddingModel model = switch (config.mode().get()) {
                 case OLLAMA -> OllamaEmbeddingModel.builder().baseUrl(config.baseUrl()).modelName(config.embeddingModel())
                         .timeout(AiConfig.TIMEOUT).build();
                 case OPENAI -> OpenAiEmbeddingModel.builder().baseUrl(config.baseUrl()).apiKey(config.apiKey())
                         .modelName(config.embeddingModel()).timeout(AiConfig.TIMEOUT).build();
+                case GEMINI -> GoogleAiEmbeddingModel.builder().baseUrl(config.effectiveBaseUrl())
+                        .apiKey(config.apiKey()).modelName(config.embeddingModel()).timeout(AiConfig.TIMEOUT).build();
                 case MOCK -> null;
             };
             List<TextSegment> segments = new ArrayList<>();
