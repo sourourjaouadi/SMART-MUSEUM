@@ -34,16 +34,23 @@ class MongoConversationPersistenceTest {
 
         MongoConversationPersistence.createIndexes(collection);
 
-        assertEquals(2, createdIndexes.size());
+        assertEquals(3, createdIndexes.size());
         assertEquals("conversation_owner_id_idx", createdIndexes.get(0).getName());
         assertNull(createdIndexes.get(0).getExpireAfter(java.util.concurrent.TimeUnit.SECONDS));
         BsonDocument ownershipKeys = createdKeys.get(0).toBsonDocument(
                 Document.class, MongoClientSettings.getDefaultCodecRegistry());
         assertEquals(1, ownershipKeys.getInt32("userId").getValue());
         assertEquals(1, ownershipKeys.getInt32("_id").getValue());
-        assertEquals("conversation_expiration_ttl_idx", createdIndexes.get(1).getName());
-        assertEquals(1800L, createdIndexes.get(1).getExpireAfter(java.util.concurrent.TimeUnit.SECONDS));
-        BsonDocument expirationKeys = createdKeys.get(1).toBsonDocument(
+        assertEquals("conversation_idempotency_user_key_idx", createdIndexes.get(1).getName());
+        assertNotNull(createdIndexes.get(1).getPartialFilterExpression());
+        BsonDocument idempotencyKeys = createdKeys.get(1).toBsonDocument(
+                Document.class, MongoClientSettings.getDefaultCodecRegistry());
+        assertEquals(1, idempotencyKeys.getInt32("userId").getValue());
+        assertEquals(1, idempotencyKeys.getInt32("idempotencyRecords.key").getValue());
+
+        assertEquals("conversation_expiration_ttl_idx", createdIndexes.get(2).getName());
+        assertEquals(1800L, createdIndexes.get(2).getExpireAfter(java.util.concurrent.TimeUnit.SECONDS));
+        BsonDocument expirationKeys = createdKeys.get(2).toBsonDocument(
                 Document.class, MongoClientSettings.getDefaultCodecRegistry());
         assertEquals(1, expirationKeys.getInt32("lastActivity").getValue());
     }

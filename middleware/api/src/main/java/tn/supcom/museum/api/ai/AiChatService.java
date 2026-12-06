@@ -33,7 +33,10 @@ import tn.supcom.museum.api.mcp.McpService;
 import tn.supcom.museum.iam.model.AuthenticatedUser;
 
 import java.time.Duration;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -61,6 +64,7 @@ public class AiChatService {
     private static final Logger LOG = Logger.getLogger(AiChatService.class.getName());
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern CONVERSATION_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
+    private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
     private static final Pattern ZONE_MENTION = Pattern.compile("\\b([a-z][a-z0-9]*-[0-9]{1,4})\\b");
     static final int MAX_RETRIEVED_EXCERPTS = 5;
     static final int MAX_RETRIEVED_CONTEXT_CHARS = 8000;
@@ -97,6 +101,11 @@ public class AiChatService {
     private volatile ChatModel model;
 
     public AiChatResponse chat(AuthenticatedUser user, String bearerToken, AiChatRequest request) {
+        return chat(user, bearerToken, request, null);
+    }
+
+    public AiChatResponse chat(AuthenticatedUser user, String bearerToken, AiChatRequest request,
+                               String suppliedIdempotencyKey) {
         if (user == null || user.userId() == null || user.userId().isBlank())
             throw ApiException.unauthorized("Authentication is required.");
         if (request == null) throw ApiException.badRequest("Corps JSON obligatoire : {\"message\": \"...\"}");
@@ -107,35 +116,144 @@ public class AiChatService {
         String requestedId = created ? null : request.conversationId.strip();
         if (!created && !CONVERSATION_ID.matcher(requestedId).matches())
             throw ApiException.badRequest("conversationId invalide (lettres, chiffres, - et _, 64 caractères au plus)");
+        String idempotencyKey = suppliedIdempotencyKey == null ? null : suppliedIdempotencyKey.strip();
+        if (suppliedIdempotencyKey != null && !IDEMPOTENCY_KEY.matcher(idempotencyKey).matches())
+            throw ApiException.badRequest("Idempotency-Key invalide.");
 
         if (config.problem().isPresent()) throw unavailable("configuration: " + config.problem().get());
         AiConfig.Mode mode = config.mode().orElseThrow();
-        ConversationStore.Conversation conversation;
+        String requestHash = idempotencyKey == null ? null : requestFingerprint(message, requestedId);
+        ConversationStore.Conversation conversation = null;
+        boolean createdConversation = false;
+        boolean priorPending = false;
+        boolean reservationAcquired = false;
         try {
-            conversation = created ? conversations.create(user.userId())
-                    : conversations.acquire(user.userId(), requestedId)
-                            .orElseThrow(() -> ApiException.notFound("Conversation introuvable ou expirée."));
+            if (idempotencyKey != null) {
+                var previous = conversations.findIdempotency(user.userId(), idempotencyKey);
+                if (previous.isPresent()) {
+                    ConversationStore.IdempotencyRecord record = previous.get();
+                    if (!record.requestHash().equals(requestHash)) throw idempotencyConflict();
+                    if (record.responseJson() != null) return cachedResponse(record.responseJson());
+                    if (conversations.idempotencyClaimActive(record)) throw idempotencyInProgress();
+                    priorPending = true;
+                    conversation = conversations.acquire(user.userId(), record.conversationId())
+                            .orElseThrow(AiChatService::idempotencyInProgress);
+                } else {
+                    conversation = created ? conversations.create(user.userId())
+                            : conversations.acquire(user.userId(), requestedId)
+                                    .orElseThrow(() -> ApiException.notFound("Conversation introuvable ou expirée."));
+                    createdConversation = created;
+                }
+                if (!conversations.reserveIdempotency(conversation, idempotencyKey, requestHash)) {
+                    discardUnreservedConversation(conversation, createdConversation);
+                    conversation = null;
+                    return resolveIdempotencyRace(user.userId(), idempotencyKey, requestHash);
+                }
+                reservationAcquired = true;
+            } else {
+                conversation = created ? conversations.create(user.userId())
+                        : conversations.acquire(user.userId(), requestedId)
+                                .orElseThrow(() -> ApiException.notFound("Conversation introuvable ou expirée."));
+                createdConversation = created;
+            }
         } catch (ConversationStore.BusyException e) {
-            throw new ApiException(409, "CONVERSATION_BUSY", "Cette conversation traite déjà une demande.");
+            if (priorPending) throw idempotencyInProgress();
+            throw conversationBusy();
         } catch (ConversationStore.StorageException e) {
+            if (conversation != null) {
+                if (reservationAcquired) {
+                    cleanupFailedTurn(conversation, idempotencyKey, createdConversation);
+                    if (!createdConversation) releaseQuietly(conversation);
+                } else {
+                    discardUnreservedConversation(conversation, createdConversation);
+                }
+            }
             throw unavailable("conversation storage");
         }
 
+        boolean commitAttempted = false;
         try {
             AiChatResponse response = mode == AiConfig.Mode.MOCK
                     ? mock(user, message, conversation)
                     : llm(user, bearerToken, message, conversation, config.modeName());
             conversation.recordLatestAnswerSources(response.sourceReferences);
-            conversations.commit(conversation);
+            String responseJson = idempotencyKey == null ? null : serializeResponse(response);
+            commitAttempted = true;
+            conversations.commit(conversation, idempotencyKey, responseJson);
             return response;
         } catch (ConversationStore.StorageException e) {
-            if (created) removeQuietly(conversation);
+            if (!commitAttempted) cleanupFailedTurn(conversation, idempotencyKey, createdConversation);
             throw unavailable("conversation storage");
         } catch (RuntimeException e) {
-            if (created) removeQuietly(conversation);
+            if (!commitAttempted) cleanupFailedTurn(conversation, idempotencyKey, createdConversation);
             throw e;
         } finally {
             releaseQuietly(conversation);
+        }
+    }
+
+    private AiChatResponse resolveIdempotencyRace(String userId, String key, String requestHash) {
+        ConversationStore.IdempotencyRecord record = conversations.findIdempotency(userId, key)
+                .orElseThrow(() -> unavailable("conversation idempotency"));
+        if (!record.requestHash().equals(requestHash)) throw idempotencyConflict();
+        if (record.responseJson() != null) return cachedResponse(record.responseJson());
+        throw idempotencyInProgress();
+    }
+
+    private static AiChatResponse cachedResponse(String responseJson) {
+        try {
+            return JSON.readValue(responseJson, AiChatResponse.class);
+        } catch (Exception e) {
+            throw unavailable("conversation idempotency");
+        }
+    }
+
+    private static String serializeResponse(AiChatResponse response) {
+        try {
+            return JSON.writeValueAsString(response);
+        } catch (java.io.IOException e) {
+            throw new ConversationStore.StorageException("Conversation response cannot be saved.");
+        }
+    }
+
+    private void discardUnreservedConversation(ConversationStore.Conversation conversation, boolean created) {
+        if (created) removeQuietly(conversation);
+        else releaseQuietly(conversation);
+    }
+
+    private void cleanupFailedTurn(ConversationStore.Conversation conversation, String key, boolean created) {
+        if (key != null) {
+            try {
+                conversations.releaseIdempotency(conversation, key);
+            } catch (ConversationStore.StorageException e) {
+                LOG.warning("AI idempotency reservation cleanup failed: " + e.getClass().getSimpleName());
+            }
+        }
+        if (created || conversation.memory().messages().isEmpty()) removeQuietly(conversation);
+    }
+
+    private static ApiException conversationBusy() {
+        return new ApiException(409, "CONVERSATION_BUSY", "Cette conversation traite déjà une demande.");
+    }
+
+    private static ApiException idempotencyConflict() {
+        return new ApiException(409, "IDEMPOTENCY_CONFLICT",
+                "Cette clé d'idempotence a déjà été utilisée avec une autre requête.");
+    }
+
+    private static ApiException idempotencyInProgress() {
+        return new ApiException(409, "IDEMPOTENCY_IN_PROGRESS",
+                "Une requête avec cette clé d'idempotence est déjà en cours.");
+    }
+
+    private static String requestFingerprint(String message, String conversationId) {
+        try {
+            byte[] canonical = JSON.writeValueAsBytes(new String[]{message, conversationId});
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(canonical));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable.", e);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Chat request cannot be fingerprinted.", e);
         }
     }
 

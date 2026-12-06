@@ -11,10 +11,50 @@ import java.util.Optional;
 final class TestConversationPersistence implements ConversationStore.Persistence {
     private final Map<String, ConversationStore.StoredConversation> documents = new HashMap<>();
     private final Map<String, Instant> lockExpiries = new HashMap<>();
+    private final Map<String, ConversationStore.IdempotencyRecord> idempotency = new HashMap<>();
     private boolean unavailable;
 
     void setUnavailable(boolean unavailable) {
         this.unavailable = unavailable;
+    }
+
+    synchronized void seedLegacy(ConversationStore.StoredConversation conversation) {
+        documents.put(conversation.id(), conversation);
+    }
+
+    @Override
+    public synchronized Optional<ConversationStore.IdempotencyRecord> findIdempotency(
+            String userId, String key, Instant now, Duration ttl) {
+        checkAvailable();
+        expire(now, ttl);
+        return Optional.ofNullable(idempotency.get(compositeKey(userId, key)));
+    }
+
+    @Override
+    public synchronized boolean reserveIdempotency(String userId, String id, String lockToken, String key,
+                                                   String requestHash, Instant now, Instant lockUntil) {
+        checkAvailable();
+        ConversationStore.StoredConversation document = documents.get(id);
+        if (document == null || !document.userId().equals(userId) || !lockToken.equals(document.lockToken())
+                || !lockExpiries.get(id).isAfter(now)) return false;
+        String compositeKey = compositeKey(userId, key);
+        ConversationStore.IdempotencyRecord existing = idempotency.get(compositeKey);
+        if (existing == null || (existing.conversationId().equals(id) && existing.responseJson() == null
+                && !existing.lockUntil().isAfter(now))) {
+            idempotency.put(compositeKey, new ConversationStore.IdempotencyRecord(
+                    id, requestHash, null, lockUntil, lockToken));
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public synchronized void releaseIdempotency(String userId, String id, String lockToken, String key) {
+        checkAvailable();
+        String compositeKey = compositeKey(userId, key);
+        ConversationStore.IdempotencyRecord record = idempotency.get(compositeKey);
+        if (record != null && record.conversationId().equals(id) && record.lockToken().equals(lockToken)
+                && record.responseJson() == null) idempotency.remove(compositeKey);
     }
 
     @Override
@@ -32,9 +72,10 @@ final class TestConversationPersistence implements ConversationStore.Persistence
                     .orElseThrow(() -> new ConversationStore.CapacityException("No inactive conversation can be evicted."));
             documents.remove(oldest);
             lockExpiries.remove(oldest);
+            removeIdempotencyForConversation(oldest);
         }
         ConversationStore.StoredConversation document =
-                new ConversationStore.StoredConversation(id, userId, now, now, "[]", "[]", lockToken);
+                new ConversationStore.StoredConversation(id, userId, now, now, "", "[]", "[]", lockToken);
         documents.put(id, document);
         lockExpiries.put(id, lockUntil);
         return document;
@@ -50,7 +91,7 @@ final class TestConversationPersistence implements ConversationStore.Persistence
         Instant currentLock = lockExpiries.get(id);
         if (currentLock != null && currentLock.isAfter(now)) throw new ConversationStore.BusyException("busy");
         ConversationStore.StoredConversation acquired = new ConversationStore.StoredConversation(
-                id, userId, document.createdAt(), now, document.messagesJson(),
+                id, userId, document.createdAt(), now, document.title(), document.messagesJson(),
                 document.visibleMessagesJson(), lockToken);
         documents.put(id, acquired);
         lockExpiries.put(id, lockUntil);
@@ -81,15 +122,30 @@ final class TestConversationPersistence implements ConversationStore.Persistence
 
     @Override
     public synchronized void save(String userId, String id, String lockToken, String messagesJson,
-                                  String visibleMessagesJson, Instant now, Instant lockUntil) {
+                                  String visibleMessagesJson, String title,
+                                  String idempotencyKey, String responseJson,
+                                  Instant now, Instant lockUntil) {
         checkAvailable();
         ConversationStore.StoredConversation document = documents.get(id);
         if (document == null || !document.userId().equals(userId) || !lockToken.equals(document.lockToken())
                 || !lockExpiries.get(id).isAfter(now))
             throw new ConversationStore.StorageException("claim expired");
+        ConversationStore.IdempotencyRecord record = null;
+        String compositeKey = null;
+        if (idempotencyKey != null) {
+            compositeKey = compositeKey(userId, idempotencyKey);
+            record = idempotency.get(compositeKey);
+            if (record == null || !record.conversationId().equals(id) || !record.lockToken().equals(lockToken)
+                    || record.responseJson() != null)
+                throw new ConversationStore.StorageException("Idempotency reservation is unavailable.");
+        }
         documents.put(id, new ConversationStore.StoredConversation(
-                id, userId, document.createdAt(), now, messagesJson, visibleMessagesJson, lockToken));
+                id, userId, document.createdAt(), now, title, messagesJson, visibleMessagesJson, lockToken));
         lockExpiries.put(id, lockUntil);
+        if (idempotencyKey != null) {
+            idempotency.put(compositeKey, new ConversationStore.IdempotencyRecord(
+                    id, record.requestHash(), responseJson, lockUntil, lockToken));
+        }
     }
 
     @Override
@@ -98,7 +154,7 @@ final class TestConversationPersistence implements ConversationStore.Persistence
         ConversationStore.StoredConversation document = documents.get(id);
         if (document != null && document.userId().equals(userId) && lockToken.equals(document.lockToken())) {
             documents.put(id, new ConversationStore.StoredConversation(
-                    id, userId, document.createdAt(), document.lastActivity(), document.messagesJson(),
+                    id, userId, document.createdAt(), document.lastActivity(), document.title(), document.messagesJson(),
                     document.visibleMessagesJson(), null));
             lockExpiries.remove(id);
         }
@@ -111,6 +167,7 @@ final class TestConversationPersistence implements ConversationStore.Persistence
         if (document != null && document.userId().equals(userId) && lockToken.equals(document.lockToken())) {
             documents.remove(id);
             lockExpiries.remove(id);
+            removeIdempotencyForConversation(id);
         }
     }
 
@@ -124,6 +181,15 @@ final class TestConversationPersistence implements ConversationStore.Persistence
     private void expire(Instant now, Duration ttl) {
         documents.values().removeIf(document -> !document.lastActivity().plus(ttl).isAfter(now));
         lockExpiries.keySet().removeIf(id -> !documents.containsKey(id));
+        idempotency.values().removeIf(record -> !documents.containsKey(record.conversationId()));
+    }
+
+    private static String compositeKey(String userId, String key) {
+        return userId + "\u0000" + key;
+    }
+
+    private void removeIdempotencyForConversation(String conversationId) {
+        idempotency.entrySet().removeIf(entry -> entry.getValue().conversationId().equals(conversationId));
     }
 
     private void checkAvailable() {

@@ -165,7 +165,9 @@ export const MOCK_ASSISTANT_ANSWER = Object.freeze({
 });
 
 /** Asks the conservation assistant: fixed answer in demo mode, POST /api/ai/chat in API mode. */
-export async function askAssistant(message, { mode = DEFAULT_DATA_MODE, conversationId, signal } = {}) {
+export async function askAssistant(
+  message, { mode = DEFAULT_DATA_MODE, conversationId, idempotencyKey, signal } = {},
+) {
   if (typeof message !== 'string' || message.trim() === '') {
     throw new TypeError('The question must not be empty.');
   }
@@ -175,7 +177,7 @@ export async function askAssistant(message, { mode = DEFAULT_DATA_MODE, conversa
   if (mode !== DATA_MODES.API) {
     throw new TypeError(`Unsupported data mode: ${mode}`);
   }
-  return askApiAssistant(message, conversationId, { signal });
+  return askApiAssistant(message, conversationId, { idempotencyKey, signal });
 }
 
 export async function listAssistantConversations({ mode = DEFAULT_DATA_MODE, signal } = {}) {

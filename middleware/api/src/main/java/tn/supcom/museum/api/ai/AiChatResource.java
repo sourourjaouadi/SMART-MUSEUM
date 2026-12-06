@@ -43,7 +43,8 @@ public class AiChatResource {
         if (request == null) throw ApiException.badRequest("Corps JSON obligatoire : {\"message\": \"...\"}");
         String authorization = headers.getHeaderString("Authorization");
         String token = authorization == null || authorization.length() <= 7 ? "" : authorization.substring(7).strip();
-        return assistant.chat((AuthenticatedUser) security.getUserPrincipal(), token, request);
+        return assistant.chat((AuthenticatedUser) security.getUserPrincipal(), token, request,
+                headers.getHeaderString("Idempotency-Key"));
     }
 
     @GET

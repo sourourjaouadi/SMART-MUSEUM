@@ -36,8 +36,10 @@ public class ConversationStore {
     static final Duration TTL = Duration.ofMinutes(30);
     static final Duration LOCK_LEASE = Duration.ofMinutes(5);
 
-    record StoredConversation(String id, String userId, Instant createdAt, Instant lastActivity,
+    record StoredConversation(String id, String userId, Instant createdAt, Instant lastActivity, String title,
                               String messagesJson, String visibleMessagesJson, String lockToken) { }
+    record IdempotencyRecord(String conversationId, String requestHash, String responseJson,
+                             Instant lockUntil, String lockToken) { }
     record Metadata(String id, Instant createdAt, Instant lastActivity, String title) { }
     record Snapshot(Metadata metadata, List<AiConversationMessage> messages) { }
 
@@ -57,12 +59,17 @@ public class ConversationStore {
     interface Persistence {
         StoredConversation create(String userId, String id, String lockToken, Instant now,
                                   Instant lockUntil, Duration ttl, int maxConversations);
+        Optional<IdempotencyRecord> findIdempotency(String userId, String key, Instant now, Duration ttl);
+        boolean reserveIdempotency(String userId, String id, String lockToken, String key,
+                                   String requestHash, Instant now, Instant lockUntil);
+        void releaseIdempotency(String userId, String id, String lockToken, String key);
         Optional<StoredConversation> acquire(String userId, String id, String lockToken,
                                              Instant now, Instant lockUntil, Duration ttl);
         Optional<StoredConversation> read(String userId, String id, Instant now, Duration ttl);
         List<StoredConversation> list(String userId, Instant now, Duration ttl, int limit);
         void save(String userId, String id, String lockToken, String messagesJson,
-                  String visibleMessagesJson, Instant now, Instant lockUntil);
+                  String visibleMessagesJson, String title, String idempotencyKey, String responseJson,
+                  Instant now, Instant lockUntil);
         void release(String userId, String id, String lockToken);
         void remove(String userId, String id, String lockToken);
         int count(Instant now, Duration ttl);
@@ -74,16 +81,18 @@ public class ConversationStore {
         private final String userId;
         private final String lockToken;
         private final List<AiConversationMessage> visibleMessages;
+        private String title;
         private List<GuidanceIndex.Hit> latestSourceReferences = List.of();
         private boolean latestAnswerRecorded;
 
         private Conversation(String id, ChatMemory memory, String userId, String lockToken,
-                             List<AiConversationMessage> visibleMessages) {
+                             List<AiConversationMessage> visibleMessages, String title) {
             this.id = id;
             this.memory = memory;
             this.userId = userId;
             this.lockToken = lockToken;
             this.visibleMessages = new ArrayList<>(visibleMessages);
+            this.title = title == null ? "" : title;
         }
 
         public String id() { return id; }
@@ -124,6 +133,26 @@ public class ConversationStore {
         return conversation(stored, token);
     }
 
+    Optional<IdempotencyRecord> findIdempotency(String userId, String key) {
+        return persistence.findIdempotency(userId, key, clock.instant(), TTL);
+    }
+
+    boolean reserveIdempotency(Conversation conversation, String key, String requestHash) {
+        requireLock(conversation);
+        Instant now = clock.instant();
+        return persistence.reserveIdempotency(conversation.userId(), conversation.id(), conversation.lockToken(),
+                key, requestHash, now, now.plus(LOCK_LEASE));
+    }
+
+    boolean idempotencyClaimActive(IdempotencyRecord record) {
+        return record.responseJson() == null && record.lockUntil().isAfter(clock.instant());
+    }
+
+    void releaseIdempotency(Conversation conversation, String key) {
+        requireLock(conversation);
+        persistence.releaseIdempotency(conversation.userId(), conversation.id(), conversation.lockToken(), key);
+    }
+
     /** Claims a conversation for one request; concurrent turns are rejected instead of overwriting history. */
     public Optional<Conversation> acquire(String userId, String conversationId) {
         if (blank(userId) || blank(conversationId)) return Optional.empty();
@@ -160,9 +189,14 @@ public class ConversationStore {
     }
 
     private String conversationTitle(StoredConversation stored) {
+        if (stored.title() != null && !stored.title().isBlank()) return stored.title();
         List<AiConversationMessage> messages = deserializeVisibleMessages(stored.visibleMessagesJson());
         if (messages.isEmpty() && stored.messagesJson() != null)
             messages = visibleMessages(codec.messagesFromJson(stored.messagesJson()));
+        return conversationTitle(messages);
+    }
+
+    private static String conversationTitle(List<AiConversationMessage> messages) {
         for (AiConversationMessage message : messages) {
             if ("user".equals(message.role) && message.content != null && !message.content.isBlank()) {
                 String title = message.content.replaceAll("\\s+", " ").strip();
@@ -189,6 +223,10 @@ public class ConversationStore {
     }
 
     public void commit(Conversation conversation) {
+        commit(conversation, null, null);
+    }
+
+    void commit(Conversation conversation, String idempotencyKey, String responseJson) {
         requireLock(conversation);
         Instant now = clock.instant();
         String messages;
@@ -198,6 +236,7 @@ public class ConversationStore {
             throw new StorageException("Conversation history cannot be saved.");
         }
         List<AiConversationMessage> visibleMessages = visibleMessages(conversation);
+        String title = conversation.title.isBlank() ? conversationTitle(visibleMessages) : conversation.title;
         String visibleMessagesJson;
         try {
             visibleMessagesJson = DISPLAY_JSON.writeValueAsString(visibleMessages);
@@ -207,9 +246,10 @@ public class ConversationStore {
             throw new StorageException("Conversation history cannot be saved.");
         }
         persistence.save(conversation.userId(), conversation.id(), conversation.lockToken(),
-                messages, visibleMessagesJson, now, now.plus(LOCK_LEASE));
+                messages, visibleMessagesJson, title, idempotencyKey, responseJson, now, now.plus(LOCK_LEASE));
         conversation.visibleMessages.clear();
         conversation.visibleMessages.addAll(visibleMessages);
+        conversation.title = title;
         conversation.latestSourceReferences = List.of();
         conversation.latestAnswerRecorded = false;
     }
@@ -239,7 +279,8 @@ public class ConversationStore {
             List<AiConversationMessage> visibleMessages = deserializeVisibleMessages(stored.visibleMessagesJson());
             if (visibleMessages.isEmpty() && !messages.isEmpty())
                 visibleMessages = visibleMessages(messages);
-            return new Conversation(stored.id(), memory, stored.userId(), lockToken, visibleMessages);
+            return new Conversation(stored.id(), memory, stored.userId(), lockToken, visibleMessages,
+                    conversationTitle(stored));
         } catch (RuntimeException e) {
             throw new StorageException("Conversation history cannot be read.");
         }

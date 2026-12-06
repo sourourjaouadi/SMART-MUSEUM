@@ -1,5 +1,6 @@
 package tn.supcom.museum.api.ai;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoCredential;
@@ -13,20 +14,27 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tn.supcom.museum.api.error.ApiException;
 import tn.supcom.museum.api.mcp.McpFixtures;
+import tn.supcom.museum.api.mcp.McpService;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @EnabledIfSystemProperty(named = "mongo.integration", matches = "true")
 class MongoConversationPersistenceIntegrationTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
     private MongoClient firstClient;
     private MongoClient secondClient;
     private MongoDatabase database;
@@ -90,6 +98,7 @@ class MongoConversationPersistenceIntegrationTest {
                 .find(new Document("_id", created.id())).first();
         assertNotNull(stored);
         assertEquals("restart-user", stored.getString("userId"));
+        assertEquals("question before restart", stored.getString("title"));
         assertNotNull(stored.getDate("createdAt"));
         assertNotNull(stored.getDate("lastActivity"));
         assertEquals(source, secondStore.snapshot("restart-user", created.id()).orElseThrow()
@@ -140,6 +149,28 @@ class MongoConversationPersistenceIntegrationTest {
 
         clock.advance(Duration.ofMinutes(31));
         assertTrue(secondStore.acquire("owner", created.id()).isEmpty());
+    }
+
+    @Test
+    void readsLegacyMongoDocumentsWithoutTitleOrVisibleMessageMetadata() {
+        Instant now = clock.instant();
+        String oldMessages = new dev.langchain4j.data.message.JacksonChatMessageJsonCodec().messagesToJson(
+                java.util.List.of(
+                        dev.langchain4j.data.message.UserMessage.from("legacy user question"),
+                        dev.langchain4j.data.message.AiMessage.from("legacy assistant answer")));
+        database.getCollection(collectionName).insertOne(new Document("_id", "legacy-conversation")
+                .append("kind", "conversation")
+                .append("userId", "legacy-owner")
+                .append("createdAt", java.util.Date.from(now))
+                .append("lastActivity", java.util.Date.from(now))
+                .append("messagesJson", oldMessages));
+
+        ConversationStore.Snapshot snapshot = secondStore.snapshot("legacy-owner", "legacy-conversation")
+                .orElseThrow();
+
+        assertEquals("legacy user question", snapshot.messages().getFirst().content);
+        assertEquals("legacy assistant answer", snapshot.messages().get(1).content);
+        assertEquals("legacy user question", snapshot.metadata().title());
         assertTrue(secondStore.acquire("owner", "unknown-conversation").isEmpty());
     }
 
@@ -164,6 +195,86 @@ class MongoConversationPersistenceIntegrationTest {
         secondStore.release(nextTurn);
 
         assertEquals(2, firstStore.find("owner", created.id()).orElseThrow().memory().messages().size());
+    }
+
+    @Test
+    void replaysCommittedIdempotentTurnsAcrossPersistenceInstancesAndScopesKeysByUser() throws Exception {
+        AiConfig config = AiConfig.of(Map.of("AI_MODE", "mock"));
+        AiChatService firstService = assistant(config, firstStore);
+        AiChatRequest request = new AiChatRequest("Persisted idempotent question", null);
+        AiChatResponse first = firstService.chat(McpFixtures.CLIENT_SALLE_01, "token", request, "mongo-key-1");
+
+        AiChatService restartedService = assistant(config, secondStore);
+        AiChatResponse replay = restartedService.chat(
+                McpFixtures.CLIENT_SALLE_01, "token", request, "mongo-key-1");
+        assertEquals(JSON.readTree(JSON.writeValueAsBytes(first)), JSON.readTree(JSON.writeValueAsBytes(replay)));
+        assertEquals(2, secondStore.snapshot(McpFixtures.CLIENT_SALLE_01.userId(), first.conversationId).orElseThrow()
+                .messages().size());
+
+        AiChatResponse otherUser = restartedService.chat(
+                McpFixtures.ADMIN, "token", request, "mongo-key-1");
+        assertNotEquals(first.conversationId, otherUser.conversationId);
+        assertEquals("Persisted idempotent question", secondStore.snapshot(
+                McpFixtures.ADMIN.userId(), otherUser.conversationId).orElseThrow().messages().getFirst().content);
+
+        List<Document> indexes = database.getCollection(collectionName).listIndexes().into(new java.util.ArrayList<>());
+        assertTrue(indexes.stream().anyMatch(index ->
+                "conversation_idempotency_user_key_idx".equals(index.getString("name"))));
+    }
+
+    @Test
+    void enforcesIdempotencyAcrossConcurrentPersistenceInstances() throws Exception {
+        AiConfig config = AiConfig.of(Map.of("AI_MODE", "mock"));
+        AiChatService firstService = assistant(config, firstStore);
+        AiChatService secondService = assistant(config, secondStore);
+        AtomicInteger toolCalls = new AtomicInteger();
+        CountDownLatch firstToolEntered = new CountDownLatch(1);
+        CountDownLatch allowFirstTool = new CountDownLatch(1);
+        McpService delegate = McpFixtures.mcpService();
+        firstService.mcp = new McpService() {
+            @Override
+            public tn.supcom.museum.api.mcp.McpServer.Reply handle(
+                    String body, java.util.function.Function<String, String> header,
+                    tn.supcom.museum.iam.model.AuthenticatedUser user) {
+                if (toolCalls.incrementAndGet() == 1) {
+                    firstToolEntered.countDown();
+                    try {
+                        if (!allowFirstTool.await(5, TimeUnit.SECONDS))
+                            throw new IllegalStateException("Timed out waiting for the integration test.");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Integration test was interrupted.", e);
+                    }
+                }
+                return delegate.handle(body, header, user);
+            }
+        };
+        AiChatRequest request = new AiChatRequest("Concurrent persisted request", null);
+        CompletableFuture<AiChatResponse> first = CompletableFuture.supplyAsync(() -> firstService.chat(
+                McpFixtures.CLIENT_SALLE_01, "token", request, "mongo-concurrent-key"));
+
+        assertTrue(firstToolEntered.await(5, TimeUnit.SECONDS));
+        ApiException pending = assertThrows(ApiException.class, () -> secondService.chat(
+                McpFixtures.CLIENT_SALLE_01, "token", request, "mongo-concurrent-key"));
+        assertEquals("IDEMPOTENCY_IN_PROGRESS", pending.getCode());
+
+        allowFirstTool.countDown();
+        AiChatResponse committed = first.join();
+        AiChatResponse replay = secondService.chat(
+                McpFixtures.CLIENT_SALLE_01, "token", request, "mongo-concurrent-key");
+        assertEquals(committed.conversationId, replay.conversationId);
+        assertEquals(3, toolCalls.get());
+        assertEquals(2, secondStore.snapshot(McpFixtures.CLIENT_SALLE_01.userId(), committed.conversationId)
+                .orElseThrow().messages().size());
+    }
+
+    private static AiChatService assistant(AiConfig config, ConversationStore store) {
+        AiChatService service = new AiChatService();
+        service.config = config;
+        service.mcp = McpFixtures.mcpService();
+        service.guidance = new GuidanceIndex(config);
+        service.conversations = store;
+        return service;
     }
 
     private static MongoClient client(Map<String, String> env, String host) {

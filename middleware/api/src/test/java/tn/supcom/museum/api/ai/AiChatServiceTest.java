@@ -11,6 +11,7 @@ import dev.langchain4j.model.ollama.OllamaChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import tn.supcom.museum.api.error.ApiException;
 import tn.supcom.museum.api.mcp.McpFixtures;
+import tn.supcom.museum.api.mcp.McpService;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -71,6 +72,70 @@ class AiChatServiceTest {
         assertNotNull(r.mode);
         assertNotNull(r.conversationId);
         assertTrue(r.conversationId.matches("[A-Za-z0-9_-]{1,64}"));
+    }
+
+    @Test
+    void serviceReplaysSuccessfulIdempotentTurnsWithoutCallingMcpAgain() {
+        TestConversationPersistence persistence = new TestConversationPersistence();
+        AiChatService service = service(Map.of("AI_MODE", "mock"));
+        service.conversations = new ConversationStore(persistence, Clock.systemUTC());
+        AtomicInteger toolCalls = new AtomicInteger();
+        McpService delegate = McpFixtures.mcpService();
+        service.mcp = new McpService() {
+            @Override
+            public tn.supcom.museum.api.mcp.McpServer.Reply handle(
+                    String body, java.util.function.Function<String, String> header,
+                    tn.supcom.museum.iam.model.AuthenticatedUser user) {
+                toolCalls.incrementAndGet();
+                return delegate.handle(body, header, user);
+            }
+        };
+        AiChatRequest request = new AiChatRequest("Question stable", null);
+
+        AiChatResponse first = service.chat(McpFixtures.CLIENT_SALLE_01, "token", request, "service-key");
+        AiChatResponse replay = service.chat(McpFixtures.CLIENT_SALLE_01, "token", request, "service-key");
+
+        assertEquals(first.conversationId, replay.conversationId);
+        assertEquals(first.answer, replay.answer);
+        assertEquals(3, toolCalls.get());
+        assertEquals(2, service.getConversation(
+                McpFixtures.CLIENT_SALLE_01, first.conversationId).messages().size());
+
+        ApiException conflict = assertThrows(ApiException.class, () -> service.chat(
+                McpFixtures.CLIENT_SALLE_01, "token",
+                new AiChatRequest("Changed payload", null), "service-key"));
+        assertEquals("IDEMPOTENCY_CONFLICT", conflict.getCode());
+        assertEquals(3, toolCalls.get());
+    }
+
+    @Test
+    void failedProviderTurnReleasesItsIdempotencyKeyForANewAttempt() {
+        TestConversationPersistence persistence = new TestConversationPersistence();
+        AiConfig providerConfig = AiConfig.of(Map.of(
+                "SMART_MUSEUM_ENV", "dev",
+                "AI_MODE", "ollama",
+                "AI_BASE_URL", "http://localhost:11434",
+                "AI_MODEL", "llama3.2",
+                "MCP_SERVER_URL", "http://localhost:8080/api/mcp"));
+        AiChatService service = service(Map.of("AI_MODE", "mock"));
+        service.config = providerConfig;
+        service.guidance = new GuidanceIndex(providerConfig) {
+            @Override public List<Hit> search(String query, int k) { return List.of(); }
+        };
+        service.conversations = new ConversationStore(persistence, Clock.systemUTC());
+        service.modelFactory = ignored -> { throw new IllegalStateException("provider unavailable"); };
+        AiChatRequest request = new AiChatRequest("Retry after unavailable provider", null);
+
+        ApiException unavailable = assertThrows(ApiException.class, () -> service.chat(
+                McpFixtures.CLIENT_SALLE_01, "token", request, "retry-provider-key"));
+        assertEquals(503, unavailable.getStatus());
+
+        service.config = AiConfig.of(Map.of("AI_MODE", "mock"));
+        AiChatResponse retried = service.chat(
+                McpFixtures.CLIENT_SALLE_01, "token", request, "retry-provider-key");
+        assertEquals("mock", retried.mode);
+        assertEquals(2, service.getConversation(
+                McpFixtures.CLIENT_SALLE_01, retried.conversationId).messages().size());
     }
 
     @Test
@@ -156,6 +221,8 @@ class AiChatServiceTest {
         assertEquals(400, assertThrows(ApiException.class, () -> mock.chat(McpFixtures.ADMIN, "t", new AiChatRequest(" ", null))).getStatus());
         assertEquals(400, assertThrows(ApiException.class, () -> mock.chat(McpFixtures.ADMIN, "t", new AiChatRequest("x".repeat(1001), null))).getStatus());
         assertEquals(400, assertThrows(ApiException.class, () -> mock.chat(McpFixtures.ADMIN, "t", new AiChatRequest("ok", "bad id!"))).getStatus());
+        assertEquals(400, assertThrows(ApiException.class, () -> mock.chat(McpFixtures.ADMIN, "t",
+                new AiChatRequest("ok", null), "bad key")).getStatus());
         ApiException e = assertThrows(ApiException.class, () -> service(Map.of("AI_MODE", "ollama")).chat(McpFixtures.ADMIN, "t", new AiChatRequest("ok", null)));
         assertEquals(503, e.getStatus());
         assertEquals("AI_UNAVAILABLE", e.getCode());

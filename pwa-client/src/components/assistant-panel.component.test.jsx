@@ -50,8 +50,11 @@ describe('AssistantPanel', () => {
     ask('Deuxième question');
 
     expect((await screen.findByRole('alert')).textContent).toMatch(/^Assistant indisponible/);
-    expect(calls[0]).toEqual({ mode: 'api', conversationId: undefined });
-    expect(calls[1]).toEqual({ mode: 'api', conversationId: 'conv-42' });
+    expect(calls[0].mode).toBe('api');
+    expect(calls[0].conversationId).toBeUndefined();
+    expect(calls[0].idempotencyKey).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+    expect(calls[1].mode).toBe('api');
+    expect(calls[1].conversationId).toBe('conv-42');
   });
 
   it('creates and continues API conversations, resets to new, and renders source references', async () => {
@@ -92,10 +95,8 @@ describe('AssistantPanel', () => {
 
     ask('Question de suivi');
     await screen.findByText('Question de suivi');
-    expect(calls.map(({ options }) => options)).toEqual([
-      { mode: 'api', conversationId: undefined },
-      { mode: 'api', conversationId: 'conv-42' },
-    ]);
+    expect(calls.map(({ options }) => options.conversationId)).toEqual([undefined, 'conv-42']);
+    expect(calls[0].options.idempotencyKey).not.toBe(calls[1].options.idempotencyKey);
     await waitFor(() => expect(listConversations).toHaveBeenCalledTimes(2));
 
     fireEvent.click(screen.getByRole('button', { name: 'Nouvelle' }));
@@ -271,7 +272,9 @@ describe('AssistantPanel', () => {
 
     ask('Question de B');
     expect(await screen.findByText('Réponse de B')).toBeTruthy();
-    expect(askApi.mock.calls[1][1]).toEqual({ mode: 'api', conversationId: undefined });
+    expect(askApi.mock.calls[1][1].mode).toBe('api');
+    expect(askApi.mock.calls[1][1].conversationId).toBeUndefined();
+    expect(askApi.mock.calls[1][1].idempotencyKey).toBeTruthy();
   });
 
   it('retries a recoverable failed turn without duplicating its user message or later submissions', async () => {
@@ -297,6 +300,8 @@ describe('AssistantPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Réessayer' }));
     fireEvent.submit(screen.getByLabelText('Votre question').closest('form'));
     expect(askApi).toHaveBeenCalledTimes(2);
+    expect(askApi.mock.calls[1][1].idempotencyKey).toBe(askApi.mock.calls[0][1].idempotencyKey);
+    expect(askApi.mock.calls[1][1].conversationId).toBe(askApi.mock.calls[0][1].conversationId);
     expect(screen.getAllByText(/Question à réessayer/)).toHaveLength(1);
 
     await act(async () => {
@@ -313,6 +318,26 @@ describe('AssistantPanel', () => {
     expect(await screen.findByText('Réponse récupérée')).toBeTruthy();
     expect(screen.getAllByText(/Question à réessayer/)).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Réessayer' })).toBeNull();
+  });
+
+  it('does not offer a futile retry when the backend rejects a reused key with changed content', async () => {
+    const askApi = vi.fn().mockRejectedValue(Object.assign(new Error('conflicting payload'), {
+      status: 409,
+      backendErrorCode: 'IDEMPOTENCY_CONFLICT',
+    }));
+    render(
+      <AssistantPanel
+        mode="api"
+        session={{ accessToken: 'jwt', user: { userId: 'user-a' } }}
+        ask={askApi}
+        listConversations={vi.fn(async () => [])}
+      />,
+    );
+    ask('Question à corriger');
+
+    expect((await screen.findByRole('alert')).textContent).toMatch(/nouveau message/i);
+    expect(screen.queryByRole('button', { name: 'Réessayer' })).toBeNull();
+    expect(screen.getByLabelText('Votre question').value).toBe('Question à corriger');
   });
 
   it('shows safe authentication and network failure messages', async () => {

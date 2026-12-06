@@ -49,7 +49,7 @@ public class CorsFilter implements ContainerRequestFilter, ContainerResponseFilt
     private static void addCorsHeaders(java.util.function.BiConsumer<String, Object> headers, String origin) {
         headers.accept("Access-Control-Allow-Origin", origin);
         headers.accept("Vary", "Origin");
-        headers.accept("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        headers.accept("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key");
         headers.accept("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
         headers.accept("Access-Control-Expose-Headers", "Link, Location");
         headers.accept("Access-Control-Max-Age", "3600");

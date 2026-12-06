@@ -38,6 +38,10 @@ function errorMessage(error, context = 'chat') {
     return 'Cette conversation est introuvable ou a expiré. Actualisez la liste et réessayez.';
   }
   if (error?.status === 409) {
+    if (error.backendErrorCode === 'IDEMPOTENCY_CONFLICT')
+      return 'Cette clé de requête a déjà été utilisée avec un autre contenu. Envoyez un nouveau message.';
+    if (error.backendErrorCode === 'IDEMPOTENCY_IN_PROGRESS')
+      return 'Cette requête est toujours en cours. Réessayez dans un instant.';
     return 'Cette conversation traite déjà une demande. Réessayez dans un instant.';
   }
   if (error?.status === 503) {
@@ -76,8 +80,18 @@ function conversationTitle(conversation) {
 }
 
 function isRetryable(error) {
-  return error?.status === 409 || error?.status === 503 ||
+  return (error?.status === 409 && error?.backendErrorCode !== 'IDEMPOTENCY_CONFLICT') ||
+    error?.status === 503 ||
     error?.code === 'NETWORK_ERROR' || error?.code === 'TIMEOUT';
+}
+
+function newIdempotencyKey() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const random = globalThis.crypto?.getRandomValues
+    ? [...globalThis.crypto.getRandomValues(new Uint8Array(16))]
+        .map((value) => value.toString(16).padStart(2, '0')).join('')
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return random;
 }
 
 export default function AssistantPanel({
@@ -170,7 +184,7 @@ export default function AssistantPanel({
     }
   }
 
-  async function submitQuestion(message, activeConversationId, turnId) {
+  async function submitQuestion(message, activeConversationId, turnId, idempotencyKey) {
     if (inFlight.current || !ownsDisplayedHistory) return;
     inFlight.current = true;
     const generation = ++requestGeneration.current;
@@ -181,7 +195,7 @@ export default function AssistantPanel({
       item.turnId === turnId ? { ...item, failed: false } : item,
     ));
     try {
-      const reply = await ask(message, { mode, conversationId: activeConversationId });
+      const reply = await ask(message, { mode, conversationId: activeConversationId, idempotencyKey });
       if (generation !== requestGeneration.current ||
           requestContextRef.current !== requestContextAtStart) return;
       if (reply.conversationId) setConversationId(reply.conversationId);
@@ -205,7 +219,9 @@ export default function AssistantPanel({
         setHistory((items) => items.map((item) =>
           item.turnId === turnId ? { ...item, failed: true } : item,
         ));
-        setRetryTurn({ message, conversationId: activeConversationId, turnId, requestContextAtStart });
+        setRetryTurn({
+          message, conversationId: activeConversationId, turnId, idempotencyKey, requestContextAtStart,
+        });
       } else {
         setHistory((items) => items.filter((item) => item.turnId !== turnId));
         setQuestion(message);
@@ -224,15 +240,18 @@ export default function AssistantPanel({
     if (!message || visibleLoading || inFlight.current || retryTurn) return;
     const turnId = ++nextTurnId.current;
     const activeConversationId = ownsDisplayedHistory ? conversationId : undefined;
+    const idempotencyKey = newIdempotencyKey();
     setHistory((items) => [...items, { role: 'user', text: message, turnId }]);
     setQuestion('');
-    void submitQuestion(message, activeConversationId, turnId);
+    void submitQuestion(message, activeConversationId, turnId, idempotencyKey);
   }
 
   function retryFailedTurn() {
     if (!retryTurn || loading || inFlight.current ||
         retryTurn.requestContextAtStart !== requestContext) return;
-    void submitQuestion(retryTurn.message, retryTurn.conversationId, retryTurn.turnId);
+    void submitQuestion(
+      retryTurn.message, retryTurn.conversationId, retryTurn.turnId, retryTurn.idempotencyKey,
+    );
   }
 
   async function openConversation(id) {

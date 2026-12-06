@@ -42,13 +42,15 @@ test('askAssistant posts the question with the bearer token to /api/ai/chat', as
     baseUrl: 'https://api.example.org/api',
     fetchImpl: async (url, init) => { requests.push({ url, init }); return jsonResponse(reply); },
   });
-  const result = await client.askAssistant('  Climat en salle-01 ?  ', 'c1');
+  const result = await client.askAssistant('  Climat en salle-01 ?  ', 'c1', { idempotencyKey: 'turn-001' });
   assert.equal(result.mode, 'ollama');
   assert.deepEqual(result.sourceReferences, [reference]);
   assert.equal(requests[0].url, 'https://api.example.org/api/ai/chat');
   assert.equal(requests[0].init.method, 'POST');
   assert.equal(requests[0].init.headers.Authorization, 'Bearer jwt-1');
+  assert.equal(requests[0].init.headers['Idempotency-Key'], 'turn-001');
   assert.deepEqual(JSON.parse(requests[0].init.body), { message: 'Climat en salle-01 ?', conversationId: 'c1' });
+  await assert.rejects(client.askAssistant('Question', null, { idempotencyKey: 'bad key' }), TypeError);
   clearSession();
 });
 

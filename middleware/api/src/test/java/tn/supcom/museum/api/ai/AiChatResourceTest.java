@@ -29,6 +29,7 @@ import tn.supcom.museum.api.error.ApiException;
 import tn.supcom.museum.api.error.ApiExceptionMapper;
 import tn.supcom.museum.api.error.ProcessingExceptionMapper;
 import tn.supcom.museum.api.mcp.McpFixtures;
+import tn.supcom.museum.api.mcp.McpService;
 import tn.supcom.museum.iam.model.AuthenticatedUser;
 
 import java.lang.reflect.Proxy;
@@ -42,6 +43,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -97,6 +101,97 @@ class AiChatResourceTest {
     }
 
     @Test
+    void idempotencyReplaysCommittedTurnsAcrossServiceReconstructionAndRejectsChangedPayloads() throws Exception {
+        TestConversationPersistence persistence = new TestConversationPersistence();
+        AiConfig config = AiConfig.of(Map.of("AI_MODE", "mock"));
+        AiChatService firstService = service(config, persistence);
+        AtomicInteger toolCalls = countMcpCalls(firstService);
+        AiChatResource firstResource = resource(firstService);
+        HttpHeaders keyedHeaders = headers("Bearer " + TOKEN, "turn-1");
+
+        AiChatResponse first = firstResource.chat(new AiChatRequest("Question idempotente", null),
+                keyedHeaders, security(McpFixtures.CLIENT_SALLE_01));
+        AiChatService restartedService = service(config, persistence);
+        AiChatResponse replay = resource(restartedService).chat(
+                new AiChatRequest("Question idempotente", null), keyedHeaders,
+                security(McpFixtures.CLIENT_SALLE_01));
+
+        assertEquals(JSON.readTree(JSON.writeValueAsBytes(first)), JSON.readTree(JSON.writeValueAsBytes(replay)));
+        assertEquals(3, toolCalls.get(), "a replay must not call MCP tools again");
+        assertEquals(2, restartedService.getConversation(McpFixtures.CLIENT_SALLE_01, first.conversationId)
+                .messages().size());
+
+        ApiException conflict = assertThrows(ApiException.class, () -> firstResource.chat(
+                new AiChatRequest("Different payload", null), keyedHeaders,
+                security(McpFixtures.CLIENT_SALLE_01)));
+        assertError(conflict, 409, "IDEMPOTENCY_CONFLICT");
+        assertEquals(3, toolCalls.get());
+    }
+
+    @Test
+    void idempotencyKeysAreScopedToTheAuthenticatedUser() {
+        AiChatService service = service(AiConfig.of(Map.of("AI_MODE", "mock")));
+        AiChatResource resource = resource(service);
+        AiChatResponse first = resource.chat(new AiChatRequest("Private user question", null),
+                headers("Bearer " + TOKEN, "shared-key"), security(McpFixtures.CLIENT_SALLE_01));
+        AiChatResponse otherUser = resource.chat(new AiChatRequest("Private admin question", null),
+                headers("Bearer " + TOKEN, "shared-key"), security(McpFixtures.ADMIN));
+
+        assertNotEquals(first.conversationId, otherUser.conversationId);
+        assertEquals("Private user question", service.getConversation(
+                McpFixtures.CLIENT_SALLE_01, first.conversationId).messages().getFirst().content);
+        assertEquals("Private admin question", service.getConversation(
+                McpFixtures.ADMIN, otherUser.conversationId).messages().getFirst().content);
+    }
+
+    @Test
+    void concurrentRequestsWithOneIdempotencyKeyDoNotRunTheAssistantTwice() throws Exception {
+        AiChatService service = service(AiConfig.of(Map.of("AI_MODE", "mock")));
+        AtomicInteger toolCalls = new AtomicInteger();
+        CountDownLatch firstToolEntered = new CountDownLatch(1);
+        CountDownLatch allowFirstTool = new CountDownLatch(1);
+        McpService delegate = McpFixtures.mcpService();
+        service.mcp = new McpService() {
+            @Override
+            public tn.supcom.museum.api.mcp.McpServer.Reply handle(
+                    String body, java.util.function.Function<String, String> header,
+                    tn.supcom.museum.iam.model.AuthenticatedUser user) {
+                if (toolCalls.incrementAndGet() == 1) {
+                    firstToolEntered.countDown();
+                    try {
+                        if (!allowFirstTool.await(5, TimeUnit.SECONDS))
+                            throw new IllegalStateException("Timed out waiting for the test to release the first request.");
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted while waiting for the test.", e);
+                    }
+                }
+                return delegate.handle(body, header, user);
+            }
+        };
+        AiChatResource resource = resource(service);
+        HttpHeaders keyedHeaders = headers("Bearer " + TOKEN, "concurrent-key");
+        CompletableFuture<AiChatResponse> first = CompletableFuture.supplyAsync(() -> resource.chat(
+                new AiChatRequest("Concurrent question", null), keyedHeaders,
+                security(McpFixtures.CLIENT_SALLE_01)));
+
+        assertTrue(firstToolEntered.await(5, TimeUnit.SECONDS));
+        ApiException concurrent = assertThrows(ApiException.class, () -> resource.chat(
+                new AiChatRequest("Concurrent question", null), keyedHeaders,
+                security(McpFixtures.CLIENT_SALLE_01)));
+        assertError(concurrent, 409, "IDEMPOTENCY_IN_PROGRESS");
+
+        allowFirstTool.countDown();
+        AiChatResponse completed = first.join();
+        AiChatResponse replay = resource.chat(new AiChatRequest("Concurrent question", null),
+                keyedHeaders, security(McpFixtures.CLIENT_SALLE_01));
+        assertEquals(completed.conversationId, replay.conversationId);
+        assertEquals(3, toolCalls.get());
+        assertEquals(2, service.getConversation(
+                McpFixtures.CLIENT_SALLE_01, completed.conversationId).messages().size());
+    }
+
+    @Test
     void missingMalformedAndInvalidRequestsReturnTheStandardClientErrorJson() throws Exception {
         AiChatResource resource = resource(service(AiConfig.of(Map.of("AI_MODE", "mock"))));
         ApiException missing = assertThrows(ApiException.class,
@@ -107,6 +202,10 @@ class AiChatResourceTest {
                 () -> resource.chat(new AiChatRequest("Question", "bad id!"),
                         headers("Bearer " + TOKEN), security(McpFixtures.CLIENT_SALLE_01)));
         assertError(invalid, 400, "INVALID_SCHEMA");
+        ApiException invalidIdempotencyKey = assertThrows(ApiException.class,
+                () -> resource.chat(new AiChatRequest("Question", null),
+                        headers("Bearer " + TOKEN, "bad key"), security(McpFixtures.CLIENT_SALLE_01)));
+        assertError(invalidIdempotencyKey, 400, "INVALID_SCHEMA");
 
         try (Response response = new ProcessingExceptionMapper().toResponse(
                 new ProcessingException("sensitive malformed input",
@@ -320,12 +419,33 @@ class AiChatResourceTest {
     }
 
     private static HttpHeaders headers(String authorization) {
+        return headers(authorization, null);
+    }
+
+    private static HttpHeaders headers(String authorization, String idempotencyKey) {
         return (HttpHeaders) Proxy.newProxyInstance(HttpHeaders.class.getClassLoader(),
                 new Class<?>[]{HttpHeaders.class}, (proxy, method, args) -> {
-                    if (method.getName().equals("getHeaderString") && "Authorization".equals(args[0]))
-                        return authorization;
+                    if (method.getName().equals("getHeaderString")) {
+                        if ("Authorization".equals(args[0])) return authorization;
+                        if ("Idempotency-Key".equals(args[0])) return idempotencyKey;
+                    }
                     return null;
                 });
+    }
+
+    private static AtomicInteger countMcpCalls(AiChatService service) {
+        AtomicInteger calls = new AtomicInteger();
+        McpService delegate = McpFixtures.mcpService();
+        service.mcp = new McpService() {
+            @Override
+            public tn.supcom.museum.api.mcp.McpServer.Reply handle(
+                    String body, java.util.function.Function<String, String> header,
+                    tn.supcom.museum.iam.model.AuthenticatedUser user) {
+                calls.incrementAndGet();
+                return delegate.handle(body, header, user);
+            }
+        };
+        return calls;
     }
 
     private static SecurityContext security(AuthenticatedUser user) {

@@ -84,6 +84,7 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
                     .append("userId", userId)
                     .append("createdAt", Date.from(now))
                     .append("lastActivity", Date.from(now))
+                    .append("title", "")
                     .append("messagesJson", "[]")
                     .append("visibleMessagesJson", "[]")
                     .append("lockToken", lockToken)
@@ -96,6 +97,73 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
             throw unavailable(e);
         } finally {
             releaseCapacityLock(collection, capacityToken);
+        }
+    }
+
+    @Override
+    public java.util.Optional<ConversationStore.IdempotencyRecord> findIdempotency(
+            String userId, String key, Instant now, Duration ttl) {
+        try {
+            MongoCollection<Document> collection = collection();
+            collection.deleteMany(and(eq("kind", KIND), eq("userId", userId),
+                    lte("lastActivity", Date.from(now.minus(ttl)))));
+            Document document = collection.find(and(eq("kind", KIND), eq("userId", userId),
+                    elemMatch("idempotencyRecords", eq("key", key)))).first();
+            if (document == null) return java.util.Optional.empty();
+            return document.getList("idempotencyRecords", Document.class).stream()
+                    .filter(record -> key.equals(record.getString("key")))
+                    .findFirst()
+                    .map(record -> new ConversationStore.IdempotencyRecord(
+                            document.getString("_id"), record.getString("requestHash"),
+                            record.getString("responseJson"), record.getDate("lockUntil").toInstant(),
+                            record.getString("lockToken")));
+        } catch (RuntimeException e) {
+            throw unavailable(e);
+        }
+    }
+
+    @Override
+    public boolean reserveIdempotency(String userId, String id, String lockToken, String key,
+                                      String requestHash, Instant now, Instant lockUntil) {
+        MongoCollection<Document> collection = collection();
+        try {
+            var activeClaim = and(eq("_id", id), eq("kind", KIND), eq("userId", userId),
+                    eq("lockToken", lockToken), gt("lockedUntil", Date.from(now)),
+                    elemMatch("idempotencyRecords", and(eq("key", key), exists("responseJson", false),
+                            lte("lockUntil", Date.from(now)))));
+            UpdateResult reclaimed = collection.updateOne(activeClaim,
+                    combine(set("idempotencyRecords.$.requestHash", requestHash),
+                            set("idempotencyRecords.$.lockToken", lockToken),
+                            set("idempotencyRecords.$.lockUntil", Date.from(lockUntil))));
+            if (reclaimed.getMatchedCount() == 1) return true;
+
+            Document record = new Document("key", key)
+                    .append("requestHash", requestHash)
+                    .append("lockToken", lockToken)
+                    .append("lockUntil", Date.from(lockUntil));
+            UpdateResult inserted = collection.updateOne(and(eq("_id", id), eq("kind", KIND),
+                            eq("userId", userId), eq("lockToken", lockToken),
+                            gt("lockedUntil", Date.from(now)),
+                            not(elemMatch("idempotencyRecords", eq("key", key)))),
+                    push("idempotencyRecords", record));
+            return inserted.getMatchedCount() == 1;
+        } catch (MongoWriteException e) {
+            if (e.getError().getCode() == 11000) return false;
+            throw unavailable(e);
+        } catch (RuntimeException e) {
+            throw unavailable(e);
+        }
+    }
+
+    @Override
+    public void releaseIdempotency(String userId, String id, String lockToken, String key) {
+        try {
+            collection().updateOne(and(eq("_id", id), eq("kind", KIND), eq("userId", userId),
+                            eq("lockToken", lockToken)),
+                    pull("idempotencyRecords",
+                            and(eq("key", key), eq("lockToken", lockToken), exists("responseJson", false))));
+        } catch (RuntimeException e) {
+            throw unavailable(e);
         }
     }
 
@@ -155,13 +223,20 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
 
     @Override
     public void save(String userId, String id, String lockToken, String messagesJson,
-                     String visibleMessagesJson, Instant now, Instant lockUntil) {
+                     String visibleMessagesJson, String title, String idempotencyKey, String responseJson,
+                     Instant now, Instant lockUntil) {
         try {
-            UpdateResult result = collection().updateOne(and(eq("_id", id), eq("kind", KIND), eq("userId", userId),
-                            eq("lockToken", lockToken), gt("lockedUntil", Date.from(now))),
-                    combine(set("messagesJson", messagesJson), set("visibleMessagesJson", visibleMessagesJson),
-                            set("lastActivity", Date.from(now)),
-                            set("lockedUntil", Date.from(lockUntil))));
+            var filter = and(eq("_id", id), eq("kind", KIND), eq("userId", userId),
+                    eq("lockToken", lockToken), gt("lockedUntil", Date.from(now)));
+            var updates = combine(set("messagesJson", messagesJson), set("visibleMessagesJson", visibleMessagesJson),
+                    set("title", title), set("lastActivity", Date.from(now)),
+                    set("lockedUntil", Date.from(lockUntil)));
+            if (idempotencyKey != null) {
+                filter = and(filter, elemMatch("idempotencyRecords", and(eq("key", idempotencyKey),
+                        eq("lockToken", lockToken), exists("responseJson", false))));
+                updates = combine(updates, set("idempotencyRecords.$.responseJson", responseJson));
+            }
+            UpdateResult result = collection().updateOne(filter, updates);
             if (result.getMatchedCount() != 1)
                 throw new ConversationStore.StorageException("Conversation claim expired before it could be saved.");
         } catch (ConversationStore.StorageException e) {
@@ -254,6 +329,10 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
     static void createIndexes(MongoCollection<Document> collection) {
         collection.createIndex(Indexes.ascending("userId", "_id"),
                 new IndexOptions().name("conversation_owner_id_idx"));
+        collection.createIndex(Indexes.ascending("userId", "idempotencyRecords.key"),
+                new IndexOptions().name("conversation_idempotency_user_key_idx").unique(true)
+                        .partialFilterExpression(new Document("kind", KIND)
+                                .append("idempotencyRecords.key", new Document("$exists", true))));
         collection.createIndex(Indexes.ascending("lastActivity"),
                 new IndexOptions().name("conversation_expiration_ttl_idx")
                         .expireAfter(ConversationStore.TTL.toSeconds(), TimeUnit.SECONDS));
@@ -337,6 +416,7 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
     private static ConversationStore.StoredConversation stored(Document document) {
         return new ConversationStore.StoredConversation(document.getString("_id"), document.getString("userId"),
                 document.getDate("createdAt").toInstant(), document.getDate("lastActivity").toInstant(),
+                document.getString("title"),
                 document.getString("messagesJson"), document.getString("visibleMessagesJson"),
                 document.getString("lockToken"));
     }

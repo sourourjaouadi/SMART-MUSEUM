@@ -118,6 +118,7 @@ proviennent du JWT. Envoyer `Content-Type: application/json`.
 POST /api/ai/chat
 Authorization: Bearer <JWT>
 Content-Type: application/json
+Idempotency-Key: 3c54da38-9ee5-40db-a16d-a4617fd94f41
 
 {
   "message": "Comment est le climat en salle-01 et faut-il s'inquiéter ?",
@@ -128,6 +129,21 @@ Content-Type: application/json
 `message` doit contenir de 1 à 1000 caractères. `conversationId` est facultatif (absent ou `null`
 pour créer une conversation) ; pour poursuivre un échange, renvoyer l'identifiant opaque reçu lors
 de la réponse précédente.
+
+`Idempotency-Key` est facultatif pour compatibilité avec les clients existants. La PWA envoie une
+clé aléatoire par tour et réutilise la même clé lors d'une nouvelle tentative. Elle est limitée à
+128 caractères sûrs et est associée à l'utilisateur authentifié. Si une requête avec la même clé et le même
+message/`conversationId` a déjà été validée, l'API renvoie la réponse enregistrée sans rappeler le
+modèle ni ajouter un second tour. La réponse, le tour, le titre et les sources sont enregistrés
+ensemble dans le document MongoDB de la conversation ; le résultat est donc rejouable après un
+redémarrage. Réutiliser la clé avec un contenu différent renvoie `409 IDEMPOTENCY_CONFLICT`. Une
+requête concurrente encore en cours renvoie `409 IDEMPOTENCY_IN_PROGRESS`, à réessayer avec la même
+clé. Les clés sont conservées avec la conversation et expirent avec celle-ci après 30 minutes
+d'inactivité.
+
+La garantie est l'absence de double tour validé après une réponse perdue. Si le processus s'arrête
+avant l'enregistrement atomique du tour, une reprise peut rappeler le modèle après l'expiration du
+verrou de 5 minutes ; l'exécution distante du modèle n'est pas exactement une fois.
 
 Succès : HTTP `200`, avec les six champs stables ci-dessous. Les tableaux peuvent être vides. Les
 éléments de `sourceReferences` décrivent les extraits effectivement utilisés comme contexte.
@@ -156,9 +172,12 @@ Exemples :
 | HTTP | `error` | Exemple de `message` | Cas |
 |---|---|---|---|
 | 400 | `INVALID_SCHEMA` | `message doit contenir entre 1 et 1000 caractères` | Corps absent/invalide, message vide/trop long ou identifiant mal formé |
+| 400 | `INVALID_SCHEMA` | `Idempotency-Key invalide.` | Clé d'idempotence mal formée |
 | 401 | `UNAUTHORIZED` | `Invalid or expired access token` | Jeton absent, invalide ou expiré |
 | 404 | `NOT_FOUND` | `Conversation introuvable ou expirée.` | Identifiant inexistant, expiré ou appartenant à un autre utilisateur (réponse identique) |
 | 409 | `CONVERSATION_BUSY` | `Cette conversation traite déjà une demande.` | Un tour est déjà actif sur cette conversation ; supprimer la conversation active est également refusé |
+| 409 | `IDEMPOTENCY_IN_PROGRESS` | `Une requête avec cette clé d'idempotence est déjà en cours.` | Même clé déjà réservée ; réessayer plus tard avec la même clé |
+| 409 | `IDEMPOTENCY_CONFLICT` | `Cette clé d'idempotence a déjà été utilisée avec une autre requête.` | Clé réutilisée avec un message ou un identifiant de conversation différent |
 | 503 | `AI_UNAVAILABLE` | `Assistant indisponible : le modèle de langage ne répond. Réessayez plus tard.` | Fournisseur AI ou stockage de conversation indisponible |
 
 Un identifiant de conversation valide mais inconnu, expiré ou appartenant à un autre utilisateur
@@ -187,8 +206,9 @@ Réponse HTTP `200` :
 ]
 ```
 
-`title` is derived from the first user message in the retained visible history, with whitespace
-normalized and text shortened to 80 Unicode code points. It contains no generated summary.
+Le titre est enregistré à partir du premier message utilisateur lors du premier tour validé ; les
+espaces sont normalisés et le texte est limité à 80 points de code Unicode. Les anciennes entrées
+sans titre stocké le déduisent de leur historique visible conservé. Aucun résumé n'est généré.
 
 Pour lire une conversation :
 

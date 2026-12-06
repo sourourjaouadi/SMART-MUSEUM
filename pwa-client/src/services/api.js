@@ -7,6 +7,7 @@ const VALID_QUALITY_VALUES = new Set(['good', 'uncertain', 'bad']);
 const SAFE_BACKEND_ERROR_CODE = /^[A-Z0-9_]{1,64}$/;
 const VALID_ASSISTANT_ROLES = new Set(['user', 'assistant']);
 const CONVERSATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export class ApiError extends Error {
   constructor(message, { code, status, cause, backendError } = {}) {
@@ -212,6 +213,7 @@ export function createApiClient({
     method = 'GET',
     body,
     authenticated = path !== '/api/health',
+    idempotencyKey,
   } = {}) {
     const accessToken = authenticated ? getAccessToken() : null;
     const controller = new AbortController();
@@ -232,6 +234,7 @@ export function createApiClient({
         const headers = { Accept: 'application/json' };
         if (body !== undefined) headers['Content-Type'] = 'application/json';
         if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+        if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
         response = await fetchImpl(requestUrl(path), {
           method,
           headers,
@@ -457,12 +460,17 @@ export function createApiClient({
       if (typeof message !== 'string' || message.trim().length < 1 || message.trim().length > 1000) {
         throw new TypeError('The question must contain between 1 and 1000 characters.');
       }
+      if (options.idempotencyKey !== undefined &&
+          (typeof options.idempotencyKey !== 'string' || !IDEMPOTENCY_KEY_PATTERN.test(options.idempotencyKey))) {
+        throw new TypeError('idempotencyKey must contain 1 to 128 safe characters.');
+      }
       const body = { message: message.trim() };
       if (conversationId) body.conversationId = conversationId;
       return validateAssistantResponse(await requestJson('/api/ai/chat', {
         ...options,
         method: 'POST',
         body,
+        idempotencyKey: options.idempotencyKey,
       }));
     },
   };
