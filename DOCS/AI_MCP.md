@@ -158,6 +158,7 @@ Exemples :
 | 400 | `INVALID_SCHEMA` | `message doit contenir entre 1 et 1000 caractères` | Corps absent/invalide, message vide/trop long ou identifiant mal formé |
 | 401 | `UNAUTHORIZED` | `Invalid or expired access token` | Jeton absent, invalide ou expiré |
 | 404 | `NOT_FOUND` | `Conversation introuvable ou expirée.` | Identifiant inexistant, expiré ou appartenant à un autre utilisateur (réponse identique) |
+| 409 | `CONVERSATION_BUSY` | `Cette conversation traite déjà une demande.` | Un tour est déjà actif sur cette conversation ; supprimer la conversation active est également refusé |
 | 503 | `AI_UNAVAILABLE` | `Assistant indisponible : le modèle de langage ne répond. Réessayez plus tard.` | Fournisseur AI ou stockage de conversation indisponible |
 
 Un identifiant de conversation valide mais inconnu, expiré ou appartenant à un autre utilisateur
@@ -179,11 +180,15 @@ Réponse HTTP `200` :
 [
   {
     "conversationId": "opaque-conversation-id",
+    "title": "Comment est le climat en salle-01 ?",
     "createdAt": "2026-12-06T10:00:00Z",
     "lastActivity": "2026-12-06T10:04:00Z"
   }
 ]
 ```
+
+`title` is derived from the first user message in the retained visible history, with whitespace
+normalized and text shortened to 80 Unicode code points. It contains no generated summary.
 
 Pour lire une conversation :
 
@@ -193,20 +198,46 @@ Authorization: Bearer <JWT>
 ```
 
 Réponse HTTP `200` : mêmes métadonnées et `messages`, ordonnés, limités à l'historique conservé.
-Seuls les textes des rôles `user` et `assistant` sont exposés. Les invites système, les extraits
-internes de contexte RAG et les échanges d'outils ne font pas partie de cette réponse.
+Seuls les textes des rôles `user` et `assistant`, ainsi que les sources déjà retournées avec chaque
+réponse d'assistant, sont exposés. Les invites système, le contexte RAG non présenté comme source et
+les échanges d'outils ne font pas partie de cette réponse. `sources` et `sourceReferences` sont des
+tableaux vides pour les messages utilisateur et pour les conversations historiques qui précèdent
+l'enregistrement de ces métadonnées.
 
 ```json
 {
   "conversationId": "opaque-conversation-id",
+  "title": "Comment est le climat en salle-01 ?",
   "createdAt": "2026-12-06T10:00:00Z",
   "lastActivity": "2026-12-06T10:04:00Z",
   "messages": [
-    { "role": "user", "content": "Comment est le climat en salle-01 ?" },
-    { "role": "assistant", "content": "Mesures observées\n...\nRecommandations\n..." }
+    {
+      "role": "user",
+      "content": "Comment est le climat en salle-01 ?",
+      "sources": [],
+      "sourceReferences": []
+    },
+    {
+      "role": "assistant",
+      "content": "Mesures observées\n...\nRecommandations\n...",
+      "sources": ["Guide température et humidité relative"],
+      "sourceReferences": [
+        {
+          "title": "Guide température et humidité relative",
+          "reference": "ASHRAE ...",
+          "text": "Extrait utilisé par cette réponse...",
+          "score": 0.82
+        }
+      ]
+    }
   ]
 }
 ```
+
+Les éléments de `sourceReferences` sont conservés avec le message assistant correspondant dans
+MongoDB et renvoyés au chargement du détail. Ils ne sont pas recalculés pendant la lecture. La PWA
+affiche le titre dérivé et l'horodatage `lastActivity` fourni par l'API ; les anciennes conversations
+sans titre affichent un identifiant court.
 
 Pour supprimer une conversation appartenant à l'utilisateur :
 
@@ -229,7 +260,7 @@ gardent la forme commune `{"error":"<code>","message":"<message>"}` ; `400 INVAL
 
 - **Outils** : en modes `ollama` et `openai`, ils viennent du **client MCP de LangChain4j** (`StreamableHttpMcpTransport`) vers `MCP_SERVER_URL`, avec `Authorization: Bearer <JWT de l'utilisateur>`.
 - **Conversations** : sans `conversationId`, l'API crée un identifiant opaque. Pour continuer, le client renvoie cet identifiant ; il est lié à l'utilisateur authentifié et n'est jamais accepté depuis le corps comme identité utilisateur. Un identifiant inconnu, expiré ou appartenant à un autre utilisateur renvoie le même `404`.
-- **Mémoire persistante** : les conversations sont stockées dans la collection MongoDB `ai_conversations`, dans la base déjà configurée pour le middleware. Les 10 derniers messages sont conservés ; l'expiration d'inactivité est de 30 minutes et le nombre actif est plafonné à 1000 (la conversation active la moins récemment utilisée est évincée si possible). MongoDB dispose d'un index TTL et l'API vérifie aussi l'expiration dans ses requêtes. Les tours sont verrouillés pendant leur traitement et l'historique n'est enregistré qu'après un tour réussi.
+- **Mémoire persistante** : les conversations sont stockées dans la collection MongoDB `ai_conversations`, dans la base déjà configurée pour le middleware. Les 10 derniers messages sont conservés ; l'expiration d'inactivité est de 30 minutes et le nombre actif est plafonné à 1000 (la conversation active la moins récemment utilisée est évincée si possible). MongoDB dispose d'un index TTL et l'API vérifie aussi l'expiration dans ses requêtes. Les tours sont verrouillés pendant leur traitement et l'historique n'est enregistré qu'après un tour réussi. Les références de sources restent attachées à leur message assistant après redémarrage.
 - **Délais** : 30 s pour le modèle, 20 s pour chaque appel MCP. Si le modèle est indisponible ou mal configuré, la réponse est **503** avec `{"error":"AI_UNAVAILABLE", ...}`.
 - **Échec fournisseur** : erreur de connexion, délai dépassé, échec d'initialisation ou réponse fournisseur invalide produit une réponse générique `503 AI_UNAVAILABLE`. Les détails internes, clés et jetons ne sont pas renvoyés ni consignés. Le mode `mock` reste indépendant du fournisseur et peut être sélectionné comme solution de démonstration.
 - **Prompt système** : en français. Il impose les sections « Mesures observées » et « Recommandations », l'usage exclusif des outils, l'indication des données anciennes et l'absence d'action.

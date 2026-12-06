@@ -5,7 +5,7 @@
  * Version : 1.0
  */
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AssistantPanel, { splitAnswer } from './AssistantPanel.jsx';
 import { askAssistant, MOCK_ASSISTANT_ANSWER } from '../services/dataSource.js';
@@ -106,6 +106,7 @@ describe('AssistantPanel', () => {
   it('loads and deletes saved conversations through the API callbacks', async () => {
     const listConversations = vi.fn(async () => [{
       conversationId: 'conv-42',
+      title: 'Question sur la température',
       createdAt: '2026-12-06T10:00:00Z',
       lastActivity: '2026-12-06T10:04:00Z',
     }]);
@@ -115,7 +116,17 @@ describe('AssistantPanel', () => {
       lastActivity: '2026-12-06T10:04:00Z',
       messages: [
         { role: 'user', content: 'Question restaurée' },
-        { role: 'assistant', content: 'Réponse restaurée' },
+        {
+          role: 'assistant',
+          content: 'Réponse restaurée',
+          sources: ['Guide restauré'],
+          sourceReferences: [{
+            title: 'Guide restauré',
+            reference: 'DOC-RESTORED',
+            text: 'Extrait sauvegardé.',
+            score: 0.8,
+          }],
+        },
       ],
     }));
     const deleteConversation = vi.fn(async () => {});
@@ -128,9 +139,11 @@ describe('AssistantPanel', () => {
         deleteConversation={deleteConversation}
       />,
     );
-    const conversation = await screen.findByRole('button', { name: /conv-42 ·/ });
+    const conversation = await screen.findByRole('button', { name: /Question sur la température;/ });
     fireEvent.click(conversation);
     expect(await screen.findByText('Réponse restaurée')).toBeTruthy();
+    fireEvent.click(screen.getByText('Références des sources (1)'));
+    expect(screen.getByText('Extrait sauvegardé.')).toBeTruthy();
     expect(getConversation).toHaveBeenCalledWith('conv-42', { mode: 'api' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Supprimer la conversation conv-42' }));
@@ -140,6 +153,166 @@ describe('AssistantPanel', () => {
     })).toBeNull());
     expect(screen.getByText('Aucune conversation enregistrée.')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Nouvelle conversation' })).toBeTruthy();
+  });
+
+  it('hides the previous user history immediately and ignores its pending conversation response', async () => {
+    let resolveUserBConversations;
+    let resolveUserAConversation;
+    const userBConversations = new Promise((resolve) => {
+      resolveUserBConversations = resolve;
+    });
+    const userAConversation = new Promise((resolve) => {
+      resolveUserAConversation = resolve;
+    });
+    const listConversations = vi.fn()
+      .mockResolvedValueOnce([{
+        conversationId: 'user-a-conv',
+        createdAt: '2026-12-06T10:00:00Z',
+        lastActivity: '2026-12-06T10:04:00Z',
+      }])
+      .mockReturnValueOnce(userBConversations);
+    const getConversation = vi.fn(() => userAConversation);
+    const { rerender } = render(
+      <AssistantPanel
+        mode="api"
+        session={{ accessToken: 'user-a-token', user: { userId: 'user-a' } }}
+        listConversations={listConversations}
+        getConversation={getConversation}
+      />,
+    );
+
+    fireEvent.click(await screen.findByText(/^Conversation user-a-c ·/));
+    await waitFor(() => expect(getConversation).toHaveBeenCalledWith('user-a-conv', { mode: 'api' }));
+
+    rerender(
+      <AssistantPanel
+        mode="api"
+        session={{ accessToken: 'user-b-token', user: { userId: 'user-b' } }}
+        listConversations={listConversations}
+        getConversation={getConversation}
+      />,
+    );
+    expect(screen.queryByText(/^Conversation user-a-c ·/)).toBeNull();
+    expect(screen.queryByText('Conversation privée de A')).toBeNull();
+
+    await act(async () => {
+      resolveUserAConversation({
+        conversationId: 'user-a-conv',
+        messages: [{ role: 'assistant', content: 'Conversation privée de A' }],
+      });
+      await userAConversation;
+    });
+    expect(screen.queryByText('Conversation privée de A')).toBeNull();
+
+    await act(async () => {
+      resolveUserBConversations([{
+        conversationId: 'user-b-conv',
+        createdAt: '2026-12-06T10:00:00Z',
+        lastActivity: '2026-12-06T10:04:00Z',
+      }]);
+      await userBConversations;
+    });
+    expect(await screen.findByText(/^Conversation user-b-c ·/)).toBeTruthy();
+    expect(screen.queryByText(/^Conversation user-a-c ·/)).toBeNull();
+  });
+
+  it('ignores a pending assistant reply after account switch and starts without the old conversation id', async () => {
+    let resolveUserAReply;
+    const userAReply = new Promise((resolve) => {
+      resolveUserAReply = resolve;
+    });
+    const askApi = vi.fn()
+      .mockReturnValueOnce(userAReply)
+      .mockResolvedValueOnce({
+        answer: 'Réponse de B',
+        conversationId: 'user-b-conv',
+        mode: 'ollama',
+        toolsUsed: [],
+        sources: [],
+        sourceReferences: [],
+      });
+    const props = {
+      mode: 'api',
+      listConversations: vi.fn(async () => []),
+      ask: askApi,
+    };
+    const { rerender } = render(
+      <AssistantPanel
+        {...props}
+        session={{ accessToken: 'user-a-token', user: { userId: 'user-a' } }}
+      />,
+    );
+    await screen.findByText('Aucune conversation enregistrée.');
+    ask('Question privée de A');
+    expect(await screen.findByText(/Question privée de A/)).toBeTruthy();
+
+    rerender(
+      <AssistantPanel
+        {...props}
+        session={{ accessToken: 'user-b-token', user: { userId: 'user-b' } }}
+      />,
+    );
+    expect(screen.queryByText(/Question privée de A/)).toBeNull();
+    await screen.findByText('Aucune conversation enregistrée.');
+
+    await act(async () => {
+      resolveUserAReply({
+        answer: 'Réponse privée de A',
+        conversationId: 'user-a-conv',
+        mode: 'ollama',
+        toolsUsed: [],
+        sources: [],
+        sourceReferences: [],
+      });
+      await userAReply;
+    });
+    expect(screen.queryByText(/Réponse privée de A/)).toBeNull();
+    expect(screen.queryByText(/Question privée de A/)).toBeNull();
+
+    ask('Question de B');
+    expect(await screen.findByText('Réponse de B')).toBeTruthy();
+    expect(askApi.mock.calls[1][1]).toEqual({ mode: 'api', conversationId: undefined });
+  });
+
+  it('retries a recoverable failed turn without duplicating its user message or later submissions', async () => {
+    let resolveRetry;
+    const retryResponse = new Promise((resolve) => {
+      resolveRetry = resolve;
+    });
+    const askApi = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('temporary provider failure'), { status: 503 }))
+      .mockReturnValueOnce(retryResponse);
+    render(
+      <AssistantPanel
+        mode="api"
+        session={{ accessToken: 'jwt', user: { userId: 'user-a' } }}
+        ask={askApi}
+        listConversations={vi.fn(async () => [])}
+      />,
+    );
+    await screen.findByText('Aucune conversation enregistrée.');
+
+    ask('Question à réessayer');
+    expect(await screen.findByRole('button', { name: 'Réessayer' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Réessayer' }));
+    fireEvent.submit(screen.getByLabelText('Votre question').closest('form'));
+    expect(askApi).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByText(/Question à réessayer/)).toHaveLength(1);
+
+    await act(async () => {
+      resolveRetry({
+        answer: 'Réponse récupérée',
+        conversationId: 'conv-retry',
+        mode: 'ollama',
+        toolsUsed: [],
+        sources: [],
+        sourceReferences: [],
+      });
+      await retryResponse;
+    });
+    expect(await screen.findByText('Réponse récupérée')).toBeTruthy();
+    expect(screen.getAllByText(/Question à réessayer/)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Réessayer' })).toBeNull();
   });
 
   it('shows safe authentication and network failure messages', async () => {

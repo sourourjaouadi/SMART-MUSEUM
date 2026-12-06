@@ -6,9 +6,6 @@
  */
 package tn.supcom.museum.api.ai;
 
-import dev.langchain4j.data.message.AiMessage;
-import dev.langchain4j.data.message.ChatMessage;
-import dev.langchain4j.data.message.UserMessage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -26,7 +23,6 @@ import tn.supcom.museum.api.error.ApiException;
 import tn.supcom.museum.iam.model.AuthenticatedUser;
 import tn.supcom.museum.iam.security.UserAuthenticated;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -56,6 +52,7 @@ public class AiChatResource {
     public List<AiConversationSummary> listConversations(@Context SecurityContext security) {
         return assistant.listConversations((AuthenticatedUser) security.getUserPrincipal()).stream()
                 .map(metadata -> new AiConversationSummary(metadata.id(),
+                        metadata.title(),
                         metadata.createdAt().toString(), metadata.lastActivity().toString()))
                 .toList();
     }
@@ -67,19 +64,9 @@ public class AiChatResource {
                                                 @Context SecurityContext security) {
         ConversationStore.Snapshot snapshot = assistant.getConversation(
                 (AuthenticatedUser) security.getUserPrincipal(), conversationId);
-        List<AiConversationMessage> messages = new ArrayList<>();
-        for (ChatMessage message : snapshot.messages()) {
-            if (message instanceof UserMessage userMessage) {
-                String content = AiChatService.visibleUserMessage(userMessage.singleText());
-                if (content != null && !content.isBlank()) messages.add(new AiConversationMessage("user", content));
-            } else if (message instanceof AiMessage assistantMessage
-                    && assistantMessage.text() != null && !assistantMessage.text().isBlank()) {
-                messages.add(new AiConversationMessage("assistant", assistantMessage.text()));
-            }
-        }
         ConversationStore.Metadata metadata = snapshot.metadata();
-        return new AiConversationDetail(metadata.id(), metadata.createdAt().toString(),
-                metadata.lastActivity().toString(), messages);
+        return new AiConversationDetail(metadata.id(), metadata.title(), metadata.createdAt().toString(),
+                metadata.lastActivity().toString(), snapshot.messages());
     }
 
     @DELETE

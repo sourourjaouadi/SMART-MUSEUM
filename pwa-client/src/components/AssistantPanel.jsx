@@ -4,7 +4,7 @@
  * Date    : 2026-12-04
  * Version : 1.0
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   askAssistant as defaultAsk,
   deleteAssistantConversation as defaultDeleteConversation,
@@ -60,17 +60,24 @@ function restoredMessages(messages) {
         role: 'assistant',
         answer: message.content,
         toolsUsed: [],
-        sources: [],
-        sourceReferences: [],
+        sources: Array.isArray(message.sources) ? message.sources : [],
+        sourceReferences: Array.isArray(message.sourceReferences) ? message.sourceReferences : [],
       },
   );
 }
 
-function conversationLabel(conversation) {
-  const date = new Date(conversation.lastActivity);
-  return `${conversation.conversationId.slice(0, 8)} · ${
-    Number.isFinite(date.getTime()) ? date.toLocaleString() : 'date inconnue'
-  }`;
+function conversationActivity(value) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Date inconnue';
+}
+
+function conversationTitle(conversation) {
+  return conversation.title?.trim() || `Conversation ${conversation.conversationId.slice(0, 8)}`;
+}
+
+function isRetryable(error) {
+  return error?.status === 409 || error?.status === 503 ||
+    error?.code === 'NETWORK_ERROR' || error?.code === 'TIMEOUT';
 }
 
 export default function AssistantPanel({
@@ -90,17 +97,41 @@ export default function AssistantPanel({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
+  const [retryTurn, setRetryTurn] = useState(null);
   const hasSession = Boolean(session?.accessToken);
+  const sessionUserId = session?.user?.userId ?? null;
+  const requestContext = `${mode}:${sessionUserId ?? ''}`;
+  const requestContextRef = useRef(requestContext);
+  const requestGeneration = useRef(0);
+  const inFlight = useRef(false);
+  const nextTurnId = useRef(0);
+  requestContextRef.current = requestContext;
+  const [historyOwnerId, setHistoryOwnerId] = useState(sessionUserId);
+  const ownsDisplayedHistory = historyOwnerId === sessionUserId;
+  const visibleHistory = ownsDisplayedHistory ? history : [];
+  const visibleConversations = ownsDisplayedHistory ? conversations : [];
+  const visibleConversationId = ownsDisplayedHistory ? conversationId : undefined;
+  const visibleQuestion = ownsDisplayedHistory ? question : '';
+  const visibleError = ownsDisplayedHistory ? error : null;
+  const visibleHistoryError = ownsDisplayedHistory ? historyError : null;
+  const visibleLoading = ownsDisplayedHistory ? loading : false;
 
   useEffect(() => {
     let active = true;
+    requestGeneration.current += 1;
+    inFlight.current = false;
+    setHistoryOwnerId(sessionUserId);
     setHistory([]);
     setConversationId(undefined);
+    setConversations([]);
+    setQuestion('');
+    setLoading(false);
+    setRetryTurn(null);
     setError(null);
     setHistoryError(null);
+    setDeletingId(null);
 
     if (mode !== 'api' || !hasSession) {
-      setConversations([]);
       setHistoryLoading(false);
       return () => { active = false; };
     }
@@ -118,57 +149,113 @@ export default function AssistantPanel({
       });
 
     return () => { active = false; };
-  }, [mode, listConversations, hasSession]);
+  }, [mode, listConversations, hasSession, sessionUserId]);
 
   async function refreshConversations() {
     if (mode !== 'api' || !hasSession) return;
+    const requestContextAtStart = requestContext;
+    setHistoryLoading(true);
+    setHistoryError(null);
     try {
-      setConversations(await listConversations({ mode }));
-      setHistoryError(null);
+      const items = await listConversations({ mode });
+      if (requestContextRef.current === requestContextAtStart) {
+        setConversations(items);
+        setHistoryError(null);
+      }
     } catch (caught) {
-      setHistoryError(errorMessage(caught, 'history'));
+      if (requestContextRef.current === requestContextAtStart)
+        setHistoryError(errorMessage(caught, 'history'));
+    } finally {
+      if (requestContextRef.current === requestContextAtStart) setHistoryLoading(false);
     }
   }
 
-  async function send(event) {
-    event.preventDefault();
-    const message = question.trim();
-    if (!message || loading) return;
+  async function submitQuestion(message, activeConversationId, turnId) {
+    if (inFlight.current || !ownsDisplayedHistory) return;
+    inFlight.current = true;
+    const generation = ++requestGeneration.current;
+    const requestContextAtStart = requestContext;
     setLoading(true);
     setError(null);
-    setHistory((items) => [...items, { role: 'user', text: message }]);
-    setQuestion('');
+    setHistory((items) => items.map((item) =>
+      item.turnId === turnId ? { ...item, failed: false } : item,
+    ));
     try {
-      const reply = await ask(message, { mode, conversationId });
+      const reply = await ask(message, { mode, conversationId: activeConversationId });
+      if (generation !== requestGeneration.current ||
+          requestContextRef.current !== requestContextAtStart) return;
       if (reply.conversationId) setConversationId(reply.conversationId);
-      setHistory((items) => [...items, {
-        role: 'assistant',
-        ...reply,
-        toolsUsed: Array.isArray(reply.toolsUsed) ? reply.toolsUsed : [],
-        sources: Array.isArray(reply.sources) ? reply.sources : [],
-        sourceReferences: Array.isArray(reply.sourceReferences) ? reply.sourceReferences : [],
-      }]);
-      if (mode === 'api' && !conversationId) void refreshConversations();
+      setHistory((items) => items.some((item) => item.role === 'assistant' && item.turnId === turnId)
+        ? items
+        : [...items, {
+          role: 'assistant',
+          ...reply,
+          turnId,
+          toolsUsed: Array.isArray(reply.toolsUsed) ? reply.toolsUsed : [],
+          sources: Array.isArray(reply.sources) ? reply.sources : [],
+          sourceReferences: Array.isArray(reply.sourceReferences) ? reply.sourceReferences : [],
+        }]);
+      setRetryTurn(null);
+      if (mode === 'api' && !activeConversationId) void refreshConversations();
     } catch (caught) {
+      if (generation !== requestGeneration.current ||
+          requestContextRef.current !== requestContextAtStart) return;
       setError(errorMessage(caught));
+      if (isRetryable(caught)) {
+        setHistory((items) => items.map((item) =>
+          item.turnId === turnId ? { ...item, failed: true } : item,
+        ));
+        setRetryTurn({ message, conversationId: activeConversationId, turnId, requestContextAtStart });
+      } else {
+        setHistory((items) => items.filter((item) => item.turnId !== turnId));
+        setQuestion(message);
+      }
     } finally {
-      setLoading(false);
+      if (generation === requestGeneration.current) {
+        inFlight.current = false;
+        if (requestContextRef.current === requestContextAtStart) setLoading(false);
+      }
     }
+  }
+
+  function send(event) {
+    event.preventDefault();
+    const message = visibleQuestion.trim();
+    if (!message || visibleLoading || inFlight.current || retryTurn) return;
+    const turnId = ++nextTurnId.current;
+    const activeConversationId = ownsDisplayedHistory ? conversationId : undefined;
+    setHistory((items) => [...items, { role: 'user', text: message, turnId }]);
+    setQuestion('');
+    void submitQuestion(message, activeConversationId, turnId);
+  }
+
+  function retryFailedTurn() {
+    if (!retryTurn || loading || inFlight.current ||
+        retryTurn.requestContextAtStart !== requestContext) return;
+    void submitQuestion(retryTurn.message, retryTurn.conversationId, retryTurn.turnId);
   }
 
   async function openConversation(id) {
     if (historyLoading || loading) return;
+    const requestContextAtStart = requestContext;
+    setRetryTurn(null);
+    setHistory([]);
+    setConversationId(undefined);
+    setQuestion('');
     setHistoryLoading(true);
     setHistoryError(null);
+    setError(null);
     try {
       const detail = await getConversation(id, { mode });
+      if (requestContextRef.current !== requestContextAtStart) return;
       setConversationId(detail.conversationId);
       setHistory(restoredMessages(detail.messages));
       setError(null);
     } catch (caught) {
-      setHistoryError(errorMessage(caught, 'history'));
+      if (requestContextRef.current === requestContextAtStart)
+        setHistoryError(errorMessage(caught, 'history'));
     } finally {
-      setHistoryLoading(false);
+      if (requestContextRef.current === requestContextAtStart) setHistoryLoading(false);
     }
   }
 
@@ -176,6 +263,7 @@ export default function AssistantPanel({
     if (loading || historyLoading) return;
     setConversationId(undefined);
     setHistory([]);
+    setRetryTurn(null);
     setQuestion('');
     setError(null);
     setHistoryError(null);
@@ -183,19 +271,23 @@ export default function AssistantPanel({
 
   async function removeConversation(id) {
     if (deletingId || historyLoading || loading) return;
+    const requestContextAtStart = requestContext;
     setDeletingId(id);
     setHistoryError(null);
     try {
       await deleteConversation(id, { mode });
+      if (requestContextRef.current !== requestContextAtStart) return;
       setConversations((items) => items.filter((item) => item.conversationId !== id));
-      if (conversationId === id) {
+      if (visibleConversationId === id) {
         setConversationId(undefined);
         setHistory([]);
+        setRetryTurn(null);
       }
     } catch (caught) {
-      setHistoryError(errorMessage(caught, 'history'));
+      if (requestContextRef.current === requestContextAtStart)
+        setHistoryError(errorMessage(caught, 'history'));
     } finally {
-      setDeletingId(null);
+      if (requestContextRef.current === requestContextAtStart) setDeletingId(null);
     }
   }
 
@@ -218,30 +310,34 @@ export default function AssistantPanel({
           <aside className="assistant-panel__conversations" aria-label="Historique des conversations">
             <div className="assistant-panel__conversation-heading">
               <h3>Conversations</h3>
-              <button type="button" onClick={startNewConversation} disabled={loading || historyLoading}>
+              <button type="button" onClick={startNewConversation} disabled={visibleLoading || historyLoading}>
                 Nouvelle
               </button>
             </div>
             {historyLoading && <p role="status">Chargement de l’historique…</p>}
-            {!historyLoading && conversations.length === 0 && (
+            {!historyLoading && visibleConversations.length === 0 && (
               <p className="assistant-panel__empty">
                 {hasSession
                   ? 'Aucune conversation enregistrée.'
                   : 'Connectez-vous pour consulter vos conversations enregistrées.'}
               </p>
             )}
-            {conversations.length > 0 && (
+            {visibleConversations.length > 0 && (
               <ul className="assistant-panel__conversation-list">
-                {conversations.map((conversation) => (
+                {visibleConversations.map((conversation) => (
                   <li key={conversation.conversationId}>
                     <button
                       type="button"
                       className="assistant-panel__conversation-select"
-                      aria-pressed={conversationId === conversation.conversationId}
+                      aria-pressed={visibleConversationId === conversation.conversationId}
+                      aria-label={`${conversationTitle(conversation)}; dernière activité ${conversation.lastActivity}`}
                       disabled={historyLoading || loading}
                       onClick={() => openConversation(conversation.conversationId)}
                     >
-                      {conversationLabel(conversation)}
+                      {conversationTitle(conversation)} ·{' '}
+                      <time dateTime={conversation.lastActivity}>
+                        {conversationActivity(conversation.lastActivity)}
+                      </time>
                     </button>
                     <button
                       type="button"
@@ -256,27 +352,51 @@ export default function AssistantPanel({
                 ))}
               </ul>
             )}
-            {historyError && <p className="assistant-panel__error" role="alert">{historyError}</p>}
+            {visibleHistoryError && (
+              <div>
+                <p className="assistant-panel__error" role="alert">{visibleHistoryError}</p>
+                <button
+                  type="button"
+                  className="assistant-message__retry"
+                  onClick={() => void refreshConversations()}
+                  disabled={historyLoading}
+                >
+                  Réessayer l’historique
+                </button>
+              </div>
+            )}
           </aside>
         )}
 
         <div className="assistant-panel__chat">
           <div className="assistant-panel__chat-heading">
-            <h3>{conversationId ? 'Conversation en cours' : 'Nouvelle conversation'}</h3>
-            {mode !== 'api' && history.length > 0 && (
-                <button type="button" onClick={startNewConversation} disabled={loading || historyLoading}>
+            <h3>{visibleConversationId ? 'Conversation en cours' : 'Nouvelle conversation'}</h3>
+            {mode !== 'api' && visibleHistory.length > 0 && (
+                <button type="button" onClick={startNewConversation} disabled={visibleLoading || historyLoading}>
                   Nouvelle
                 </button>
             )}
           </div>
-          {history.length === 0 && !historyLoading && (
+          {visibleHistory.length === 0 && !historyLoading && (
             <p className="assistant-panel__empty">Posez une question pour commencer la conversation.</p>
           )}
           <ol className="assistant-panel__history" aria-live="polite" aria-label="Conversation">
-            {history.map((item, index) => (
+            {visibleHistory.map((item, index) => (
               <li key={index} className={`assistant-message assistant-message--${item.role}`}>
                 {item.role === 'user' ? (
-                  <p><strong>Vous :</strong> {item.text}</p>
+                  <div>
+                    <p><strong>Vous :</strong> {item.text}</p>
+                    {retryTurn?.turnId === item.turnId && item.failed && (
+                      <button
+                        type="button"
+                        className="assistant-message__retry"
+                        onClick={retryFailedTurn}
+                        disabled={loading}
+                      >
+                        Réessayer
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div>
                     {splitAnswer(typeof item.answer === 'string' ? item.answer : '').map((section, i) => (
@@ -313,23 +433,26 @@ export default function AssistantPanel({
             ))}
           </ol>
 
-          {loading && <p className="assistant-panel__status" role="status">L’assistant consulte les mesures…</p>}
-          {error && <p className="assistant-panel__error" role="alert">{error}</p>}
+          {visibleLoading && <p className="assistant-panel__status" role="status">L’assistant consulte les mesures…</p>}
+          {visibleError && <p className="assistant-panel__error" role="alert">{visibleError}</p>}
 
           <form className="assistant-panel__form" onSubmit={send}>
             <label htmlFor="assistant-question">Votre question</label>
             <textarea
               id="assistant-question"
-              value={question}
+              value={visibleQuestion}
               maxLength={MAX_LENGTH}
               rows={3}
               placeholder="Exemple : comment est le climat en salle-01 et faut-il s’inquiéter ?"
               onChange={(event) => setQuestion(event.target.value)}
             />
             <div className="assistant-panel__actions">
-              <span>{question.length}/{MAX_LENGTH}</span>
-              <button type="submit" disabled={loading || question.trim() === ''}>
-                {loading ? 'Envoi…' : 'Envoyer'}
+              <span>{visibleQuestion.length}/{MAX_LENGTH}</span>
+              <button
+                type="submit"
+                disabled={visibleLoading || Boolean(retryTurn) || visibleQuestion.trim() === ''}
+              >
+                {visibleLoading ? 'Envoi…' : 'Envoyer'}
               </button>
             </div>
           </form>

@@ -125,6 +125,7 @@ public class AiChatService {
             AiChatResponse response = mode == AiConfig.Mode.MOCK
                     ? mock(user, message, conversation)
                     : llm(user, bearerToken, message, conversation, config.modeName());
+            conversation.recordLatestAnswerSources(response.sourceReferences);
             conversations.commit(conversation);
             return response;
         } catch (ConversationStore.StorageException e) {

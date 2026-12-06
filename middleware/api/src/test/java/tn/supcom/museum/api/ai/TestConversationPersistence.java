@@ -34,7 +34,7 @@ final class TestConversationPersistence implements ConversationStore.Persistence
             lockExpiries.remove(oldest);
         }
         ConversationStore.StoredConversation document =
-                new ConversationStore.StoredConversation(id, userId, now, now, "[]", lockToken);
+                new ConversationStore.StoredConversation(id, userId, now, now, "[]", "[]", lockToken);
         documents.put(id, document);
         lockExpiries.put(id, lockUntil);
         return document;
@@ -50,7 +50,8 @@ final class TestConversationPersistence implements ConversationStore.Persistence
         Instant currentLock = lockExpiries.get(id);
         if (currentLock != null && currentLock.isAfter(now)) throw new ConversationStore.BusyException("busy");
         ConversationStore.StoredConversation acquired = new ConversationStore.StoredConversation(
-                id, userId, document.createdAt(), now, document.messagesJson(), lockToken);
+                id, userId, document.createdAt(), now, document.messagesJson(),
+                document.visibleMessagesJson(), lockToken);
         documents.put(id, acquired);
         lockExpiries.put(id, lockUntil);
         return Optional.of(acquired);
@@ -80,14 +81,14 @@ final class TestConversationPersistence implements ConversationStore.Persistence
 
     @Override
     public synchronized void save(String userId, String id, String lockToken, String messagesJson,
-                                  Instant now, Instant lockUntil) {
+                                  String visibleMessagesJson, Instant now, Instant lockUntil) {
         checkAvailable();
         ConversationStore.StoredConversation document = documents.get(id);
         if (document == null || !document.userId().equals(userId) || !lockToken.equals(document.lockToken())
                 || !lockExpiries.get(id).isAfter(now))
             throw new ConversationStore.StorageException("claim expired");
         documents.put(id, new ConversationStore.StoredConversation(
-                id, userId, document.createdAt(), now, messagesJson, lockToken));
+                id, userId, document.createdAt(), now, messagesJson, visibleMessagesJson, lockToken));
         lockExpiries.put(id, lockUntil);
     }
 
@@ -97,7 +98,8 @@ final class TestConversationPersistence implements ConversationStore.Persistence
         ConversationStore.StoredConversation document = documents.get(id);
         if (document != null && document.userId().equals(userId) && lockToken.equals(document.lockToken())) {
             documents.put(id, new ConversationStore.StoredConversation(
-                    id, userId, document.createdAt(), document.lastActivity(), document.messagesJson(), null));
+                    id, userId, document.createdAt(), document.lastActivity(), document.messagesJson(),
+                    document.visibleMessagesJson(), null));
             lockExpiries.remove(id);
         }
     }

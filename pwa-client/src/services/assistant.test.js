@@ -62,6 +62,7 @@ test('lists, retrieves and deletes authenticated conversations through the API c
   });
   const summary = {
     conversationId: 'conversation-42',
+    title: 'Question sur le climat',
     createdAt: '2026-12-06T10:00:00Z',
     lastActivity: '2026-12-06T10:04:00Z',
   };
@@ -69,7 +70,12 @@ test('lists, retrieves and deletes authenticated conversations through the API c
     ...summary,
     messages: [
       { role: 'user', content: 'Question ?' },
-      { role: 'assistant', content: 'Réponse.' },
+      {
+        role: 'assistant',
+        content: 'Réponse.',
+        sources: ['Guide conservation'],
+        sourceReferences: [reference],
+      },
     ],
   };
   const requests = [];
@@ -108,6 +114,22 @@ test('rejects malformed conversation histories and clears an expired authenticat
     }),
   });
   await assert.rejects(invalidDetailClient.getAssistantConversation('c1'), {
+    code: 'INVALID_RESPONSE',
+  });
+  const invalidSourcesClient = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async () => jsonResponse({
+      conversationId: 'c1',
+      createdAt: '2026-12-06T10:00:00Z',
+      lastActivity: '2026-12-06T10:04:00Z',
+      messages: [{
+        role: 'assistant',
+        content: 'Réponse.',
+        sourceReferences: [{ title: 'Guide', reference: 'R', text: 'Extrait', score: 'invalid' }],
+      }],
+    }),
+  });
+  await assert.rejects(invalidSourcesClient.getAssistantConversation('c1'), {
     code: 'INVALID_RESPONSE',
   });
 

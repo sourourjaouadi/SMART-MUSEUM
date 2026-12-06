@@ -512,7 +512,8 @@ function validateConversationSummary(conversation, index) {
     typeof conversation.createdAt !== 'string' ||
     !Number.isFinite(Date.parse(conversation.createdAt)) ||
     typeof conversation.lastActivity !== 'string' ||
-    !Number.isFinite(Date.parse(conversation.lastActivity))
+    !Number.isFinite(Date.parse(conversation.lastActivity)) ||
+    (conversation.title !== undefined && typeof conversation.title !== 'string')
   ) {
     throw new ApiError(
       `GET /api/ai/conversations returned an invalid conversation at index ${index}.`,
@@ -532,6 +533,18 @@ function validateConversationList(payload) {
 }
 
 function validateConversationDetail(payload, endpoint) {
+  const isStringList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
+  const isSourceReferenceList = (value) => Array.isArray(value) && value.every(
+    (source) =>
+      source &&
+      typeof source === 'object' &&
+      !Array.isArray(source) &&
+      typeof source.title === 'string' &&
+      typeof source.reference === 'string' &&
+      typeof source.text === 'string' &&
+      typeof source.score === 'number' &&
+      Number.isFinite(source.score),
+  );
   if (
     !payload ||
     typeof payload !== 'object' ||
@@ -542,6 +555,7 @@ function validateConversationDetail(payload, endpoint) {
     !Number.isFinite(Date.parse(payload.createdAt)) ||
     typeof payload.lastActivity !== 'string' ||
     !Number.isFinite(Date.parse(payload.lastActivity)) ||
+    (payload.title !== undefined && typeof payload.title !== 'string') ||
     !Array.isArray(payload.messages) ||
     payload.messages.some(
       (message) =>
@@ -549,7 +563,9 @@ function validateConversationDetail(payload, endpoint) {
         typeof message !== 'object' ||
         Array.isArray(message) ||
         !VALID_ASSISTANT_ROLES.has(message.role) ||
-        typeof message.content !== 'string',
+        typeof message.content !== 'string' ||
+        (message.sources !== undefined && !isStringList(message.sources)) ||
+        (message.sourceReferences !== undefined && !isSourceReferenceList(message.sourceReferences)),
     )
   ) {
     throw new ApiError(`${endpoint} returned an invalid conversation response.`, {

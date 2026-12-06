@@ -200,12 +200,17 @@ class AiChatResourceTest {
         JsonNode detail = JSON.readTree(JSON.writeValueAsBytes(reconstructedResource.getConversation(
                 created.conversationId, security(McpFixtures.CLIENT_SALLE_01))));
         assertEquals(created.conversationId, detail.path("conversationId").asText());
+        assertEquals("Question de conservation", detail.path("title").asText());
         assertTrue(detail.path("createdAt").isTextual());
         assertTrue(detail.path("lastActivity").isTextual());
         assertEquals(2, detail.path("messages").size());
         assertEquals("user", detail.path("messages").get(0).path("role").asText());
         assertEquals("Question de conservation", detail.path("messages").get(0).path("content").asText());
         assertEquals("assistant", detail.path("messages").get(1).path("role").asText());
+        assertEquals(JSON.readTree(JSON.writeValueAsString(created.sources)),
+                detail.path("messages").get(1).path("sources"));
+        assertEquals(JSON.readTree(JSON.writeValueAsString(created.sourceReferences)),
+                detail.path("messages").get(1).path("sourceReferences"));
         assertFalse(detail.toString().contains("Question de l'utilisateur"));
         assertFalse(detail.toString().contains("Extraits de guides récupérés"));
 
@@ -213,7 +218,9 @@ class AiChatResourceTest {
                 reconstructedResource.listConversations(security(McpFixtures.CLIENT_SALLE_01))));
         assertEquals(1, summaries.size());
         assertEquals(created.conversationId, summaries.get(0).path("conversationId").asText());
-        assertEquals(Set.of("conversationId", "createdAt", "lastActivity"), fieldNames(summaries.get(0)));
+        assertEquals("Question de conservation", summaries.get(0).path("title").asText());
+        assertEquals(Set.of("conversationId", "title", "createdAt", "lastActivity"),
+                fieldNames(summaries.get(0)));
 
         assertError(assertThrows(ApiException.class,
                 () -> reconstructedResource.getConversation(anotherUsersId, security(McpFixtures.CLIENT_SALLE_01))),

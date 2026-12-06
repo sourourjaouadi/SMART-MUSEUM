@@ -85,6 +85,7 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
                     .append("createdAt", Date.from(now))
                     .append("lastActivity", Date.from(now))
                     .append("messagesJson", "[]")
+                    .append("visibleMessagesJson", "[]")
                     .append("lockToken", lockToken)
                     .append("lockedUntil", Date.from(lockUntil));
             collection.insertOne(document);
@@ -153,11 +154,13 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
     }
 
     @Override
-    public void save(String userId, String id, String lockToken, String messagesJson, Instant now, Instant lockUntil) {
+    public void save(String userId, String id, String lockToken, String messagesJson,
+                     String visibleMessagesJson, Instant now, Instant lockUntil) {
         try {
             UpdateResult result = collection().updateOne(and(eq("_id", id), eq("kind", KIND), eq("userId", userId),
                             eq("lockToken", lockToken), gt("lockedUntil", Date.from(now))),
-                    combine(set("messagesJson", messagesJson), set("lastActivity", Date.from(now)),
+                    combine(set("messagesJson", messagesJson), set("visibleMessagesJson", visibleMessagesJson),
+                            set("lastActivity", Date.from(now)),
                             set("lockedUntil", Date.from(lockUntil))));
             if (result.getMatchedCount() != 1)
                 throw new ConversationStore.StorageException("Conversation claim expired before it could be saved.");
@@ -334,7 +337,8 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
     private static ConversationStore.StoredConversation stored(Document document) {
         return new ConversationStore.StoredConversation(document.getString("_id"), document.getString("userId"),
                 document.getDate("createdAt").toInstant(), document.getDate("lastActivity").toInstant(),
-                document.getString("messagesJson"), document.getString("lockToken"));
+                document.getString("messagesJson"), document.getString("visibleMessagesJson"),
+                document.getString("lockToken"));
     }
 
     private static ConversationStore.StorageException unavailable(RuntimeException cause) {

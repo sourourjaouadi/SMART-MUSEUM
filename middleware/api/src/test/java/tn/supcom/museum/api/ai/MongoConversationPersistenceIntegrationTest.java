@@ -6,6 +6,7 @@ import com.mongodb.MongoCredential;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoDatabase;
+import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.UserMessage;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterEach;
@@ -73,7 +74,10 @@ class MongoConversationPersistenceIntegrationTest {
     void retrievesConversationFromASecondPersistenceInstance() {
         ConversationStore.Conversation created = firstStore.create("restart-user");
         created.memory().add(UserMessage.from("question before restart"));
-        created.memory().add(UserMessage.from("answer before restart"));
+        created.memory().add(AiMessage.from("answer before restart"));
+        GuidanceIndex.Hit source = new GuidanceIndex.Hit(
+                "Approved guide", "DOC-01", "Persisted source excerpt", 0.9);
+        created.recordLatestAnswerSources(java.util.List.of(source));
         firstStore.commit(created);
         firstStore.release(created);
 
@@ -88,6 +92,8 @@ class MongoConversationPersistenceIntegrationTest {
         assertEquals("restart-user", stored.getString("userId"));
         assertNotNull(stored.getDate("createdAt"));
         assertNotNull(stored.getDate("lastActivity"));
+        assertEquals(source, secondStore.snapshot("restart-user", created.id()).orElseThrow()
+                .messages().get(1).sourceReferences.getFirst());
         secondStore.release(restored);
     }
 

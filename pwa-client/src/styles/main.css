@@ -1216,6 +1216,8 @@ input:focus-visible {
 }
 
 .assistant-panel__conversation-select[aria-pressed='true'] {
+  border-radius: 5px;
+  background: #e8eee8;
   color: #244b36;
   font-weight: 700;
 }
@@ -1319,6 +1321,24 @@ input:focus-visible {
   display: block;
   margin-top: 4px;
   color: #7d8780;
+}
+
+.assistant-message__retry {
+  margin-top: 7px;
+  padding: 5px 9px;
+  border: 1px solid #dfe3dc;
+  border-radius: 6px;
+  background: #fffefa;
+  color: #496551;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.assistant-message__retry:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .assistant-panel__status,
