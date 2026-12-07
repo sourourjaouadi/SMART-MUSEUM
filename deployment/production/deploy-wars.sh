@@ -34,7 +34,7 @@ install_war() {
 }
 
 proxied() {
-  curl -fsS -m 10 -H "Host: $1" -H "X-Forwarded-Proto: https" -H "X-Forwarded-Port: 443" "http://127.0.0.1:8180$2"
+  curl -fsS -m 10 --resolve "$1:443:127.0.0.1" "https://$1$2"
 }
 internal() { curl -fsS -m 10 --cacert "$CONF/tls/internal.crt" "https://localhost:8443$1"; }
 healthy() { grep -q '"mongo":"UP"'; }

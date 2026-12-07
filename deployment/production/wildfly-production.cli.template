@@ -20,7 +20,7 @@ batch
 # ---- Public TLS (Let's Encrypt, converted to PKCS12 by install-public-cert.sh) --------------------
 /subsystem=elytron/key-store=museumPublicKS:add(path="/etc/smart-museum/tls/public.p12",type=PKCS12,credential-reference={clear-text="${env.TLS_KEYSTORE_PASSWORD}"})
 /subsystem=elytron/key-manager=museumPublicKM:add(key-store=museumPublicKS,credential-reference={clear-text="${env.TLS_KEYSTORE_PASSWORD}"})
-/subsystem=elytron/server-ssl-context=museumPublicSSC:add(key-manager=museumPublicKM,protocols=["TLSv1.3","TLSv1.2"])
+/subsystem=elytron/server-ssl-context=museumPublicSSC:add(key-manager=museumPublicKM,protocols=["TLSv1.3","TLSv1.2"],cipher-suite-names="TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256")
 
 # ---- Listeners -------------------------------------------------------------------------------------
 # Public HTTP 80: no proxy in front, so X-Forwarded-* headers are never trusted here.

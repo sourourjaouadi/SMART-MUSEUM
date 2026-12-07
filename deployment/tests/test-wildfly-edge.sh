@@ -25,13 +25,17 @@ CLI="$WORK/rendered.cli"
 sed -e 's/@CLIENT_HOST@/client.example.org/g' -e 's/@ADMIN_HOST@/admin.example.org/g' \
     -e 's/@API_HOST@/api.example.org/g' "$P/wildfly-production.cli.template" > "$CLI"
 has() { grep -qF -- "$1" "$CLI"; }
+# Elytron enables TLS 1.3 only when its cipher suites are named (SSL Labs capped the grade at A- without it).
+t "template: TLS 1.3 cipher suites named on the public context" sh -c "grep -F 'server-ssl-context=museumPublicSSC:add' '$CLI' | grep -qF 'cipher-suite-names=\"TLS_AES_256_GCM_SHA384'"
+# The plain 127.0.0.1:8180 listener is redirected to HTTPS at the edge: local checks must use 443.
+t "local checks use HTTPS 443, not the redirected 8180 listener" sh -c "! grep -nE 'http://127\.0\.0\.1:8180' '$P/deploy-wars.sh' '$P/runtime-acceptance.sh' '$P/healthcheck.sh'"
 t "template: no placeholder left after rendering" sh -c "! grep -q '@[A-Z_]*@' '$CLI'"
 t "template: interface external (all addresses) for 80/443" has '/interface=external:add(any-address=true)'
 t "template: http socket on external, port 80" sh -c "grep -qF 'socket-binding=http:write-attribute(name=interface,value=external)' '$CLI' && grep -qF 'socket-binding=http:write-attribute(name=port,value=80)' '$CLI'"
 t "template: https socket on external, port 443" sh -c "grep -qF 'socket-binding=https:write-attribute(name=interface,value=external)' '$CLI' && grep -qF 'socket-binding=https:write-attribute(name=port,value=443)' '$CLI'"
 t "template: health listener 8180 on the loopback 'public' interface" has 'socket-binding=http-local:add(interface=public,port=8180)'
 t "template: no other socket moved to external" sh -c "[ \$(grep -c 'value=external' '$CLI') = 2 ]"
-t "template: public SSL context TLS 1.3/1.2 on the Let's Encrypt key store" sh -c "grep -qF 'key-store=museumPublicKS:add(path=\"/etc/smart-museum/tls/public.p12\",type=PKCS12' '$CLI' && grep -qF 'museumPublicSSC:add(key-manager=museumPublicKM,protocols=[\"TLSv1.3\",\"TLSv1.2\"])' '$CLI'"
+t "template: public SSL context TLS 1.3/1.2 on the Let's Encrypt key store" sh -c "grep -qF 'key-store=museumPublicKS:add(path=\"/etc/smart-museum/tls/public.p12\",type=PKCS12' '$CLI' && grep -qF 'museumPublicSSC:add(key-manager=museumPublicKM,protocols=[\"TLSv1.3\",\"TLSv1.2\"]' '$CLI'"
 t "template: HTTPS listener uses the public SSL context, HTTP/2, 1 MiB bodies" sh -c "grep -qF 'https-listener=https:write-attribute(name=ssl-context,value=museumPublicSSC)' '$CLI' && grep -qF 'name=enable-http2,value=true' '$CLI' && grep -qF 'name=max-post-size,value=1048576' '$CLI'"
 t "template: X-Forwarded-* never trusted on public port 80" has 'http-listener=default:write-attribute(name=proxy-address-forwarding,value=false)'
 t "template: X-Forwarded-* trusted only on the loopback 8180 listener" sh -c "[ \$(grep -c 'proxy-address-forwarding=true\|proxy-address-forwarding,value=true' '$CLI') = 1 ] && grep -qF 'http-listener=local:add(socket-binding=http-local,proxy-address-forwarding=true' '$CLI'"

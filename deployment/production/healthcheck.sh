@@ -28,9 +28,10 @@ result() { # result <OK|WARN|FAIL> <check> <detail>
   [ "$1" != FAIL ] || failed=$((failed + 1))
 }
 
-if curl -fsS -m 10 -H "Host: $API_HOST" -H 'X-Forwarded-Proto: https' http://127.0.0.1:8180/api/health 2> /dev/null \
+# Local HTTPS on 443 (certificate checked): the plain 8180 listener redirects to HTTPS since WildFly is the edge.
+if curl -fsS -m 10 --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/api/health" 2> /dev/null \
   | grep -q '"mongo":"UP"'; then result OK api "status UP, mongo UP"
-else result FAIL api "no healthy answer on 127.0.0.1:8180/api/health"; fi
+else result FAIL api "no healthy answer from https://$API_HOST/api/health on this server"; fi
 
 code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/api/health" 2> /dev/null)
 if [ "$code" = 200 ]; then result OK https "https://$API_HOST/api/health 200"
