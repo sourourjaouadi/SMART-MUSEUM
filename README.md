@@ -21,29 +21,68 @@ Smart Museum brings together IoT sensing, secure data services, and focused web 
 
 ## How the system fits together
 
-```mermaid
-flowchart LR
-    SENSOR["BME280 or simulator"] -->|"I2C / generated readings"| AGENT["gateway-agent<br/>Python"]
-    AGENT -->|"MQTT QoS 1"| BROKER["Mosquitto"]
-    BROKER -->|"telemetry and Thing Description"| FLOW["Node-RED<br/>validate, label, retry"]
-    FLOW -->|"HTTP + service token"| API["API WAR<br/>/api"]
+```text
+                         SMART MUSEUM - SYSTEM CONNECTIONS
 
-    CLIENT["Client PWA"] <-->|"HTTPS + user JWT"| API
-    ADMIN["Admin PWA"] <-->|"HTTPS + ADMIN JWT"| API
+  SENSOR AND INGESTION
+  +-------------------+   I2C / generated readings   +------------------+
+  | BME280 or         | ----------------------------> | gateway-agent    |
+  | simulator         |                               | Python           |
+  +-------------------+                               +--------+---------+
+                                                               |
+                                                    MQTT QoS 1 |
+                                                               v
+  +------------------+       telemetry / Thing       +------------------+
+  | Mosquitto broker | ----------------------------> | Node-RED         |
+  +------------------+       Description             | validate, label, |
+                                                     | retry, log      |
+                                                     +--------+---------+
+                                                              |
+                                                HTTP + service token
+                                                              v
+  USERS AND SERVICES                              +---------------------+
+  +------------------+  HTTPS + user JWT          |                     |
+  | Client PWA       | <------------------------> |                     |
+  +------------------+                            |                     |
+                                                  | API WAR             |
+  +------------------+  HTTPS + ADMIN JWT         | public /api routes |
+  | Admin PWA        | <------------------------> |                     |
+  +------------------+                            |                     |
+                                                  +----+------------+---+
+                                                       |            |
+                                  internal HTTP/token  |            | internal HTTP/token
+                                                       v            v
+                                               +-----------+  +-----------+
+                                               | IAM WAR   |  | CORE WAR  |
+                                               | users,    |  | museum    |
+                                               | JWT, ACL  |  | rules/data|
+                                               +-----+-----+  +-----+-----+
+                                                     |              |
+                                                     +------+-------+
+                                                            v
+                                                    +---------------+
+                                                    | MongoDB       |
+                                                    | users, zones, |
+                                                    | devices,      |
+                                                    | measurements, |
+                                                    | things        |
+                                                    +---------------+
 
-    API <-->|"authenticated internal HTTP"| IAM["IAM WAR<br/>users, JWT, access"]
-    API <-->|"authenticated internal HTTP"| CORE["CORE WAR<br/>museum rules and data"]
-    CORE --> DB[("MongoDB<br/>zones, devices, measurements, things")]
-    IAM --> DB
-
-    CLIENT -->|"POST /api/ai/chat"| ASSISTANT["AiChatService"]
-    ASSISTANT -->|"retrieved guide context"| RAG["GuidanceIndex<br/>RAG"]
-    ASSISTANT <-->|"MCP Streamable HTTP + same user JWT"| MCP["MCP endpoint<br/>/api/mcp"]
-    MCP --> TOOLS["Read-only museum tools"]
-    TOOLS --> CORE
-    TOOLS --> RAG
-    ASSISTANT <-->|"configured provider"| LLM["Chat model<br/>Ollama, OpenAI-compatible, or Gemini"]
-    RAG --> GUIDES["Approved Markdown guides"]
+  ASSISTANT (inside the API WAR)
+  +------------------+  /api/ai/chat   +------------------+  prompt/context  +----------+
+  | Client PWA       | --------------> | AiChatService    | ---------------> | Chat LLM |
+  +------------------+                 +----+----------+--+                  +----+-----+
+                                             |          ^                         |
+                                  RAG search  |          | optional MCP tool call  |
+                                             v          |                         |
+                                      +--------------+  |  +----------------------+
+                                      | GuidanceIndex|  +--| /api/mcp + MuseumTools|
+                                      +------+-------+     +-----------+----------+
+                                             |                         |
+                                      +------v-------+                  +-----> CORE
+                                      | Approved     |
+                                      | guide files  |
+                                      +--------------+
 ```
 
 ### Two important request flows
@@ -64,146 +103,143 @@ flowchart LR
 
 ### Visual request flows
 
-The overview shows the main connections. These sequence diagrams expand the three paths most often discussed: telemetry ingestion, signed-in data access, and an assistant question.
+The system map shows the main connections. The following plain-text flow maps make the steps and decision points easier to follow.
 
 #### 1. Telemetry ingestion
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant G as Gateway agent
-    participant MQTT as Mosquitto
-    participant NR as Node-RED
-    participant API as API WAR
-    participant CORE as CORE WAR
-    participant DB as MongoDB
-
-    G->>MQTT: Publish telemetry (QoS 1)
-    MQTT-->>NR: Deliver topic and payload
-    NR->>NR: Validate fields and topic; label real or simulated
-    alt Invalid message
-        NR->>NR: Record rejection; do not forward
-    else Valid message
-        NR->>API: POST /api/ingest/measurements + service token
-        API->>CORE: Forward over authenticated internal HTTP
-        CORE->>CORE: Validate schema, device, range, approval, and Thing Description
-        alt Rejected by validation
-            CORE-->>API: Validation error
-            API-->>NR: Permanent rejection response
-            NR->>NR: Log rejection
-        else Valid measurement
-            CORE->>DB: Insert by measurementId
-            alt New measurement
-                DB-->>CORE: Inserted
-                CORE-->>API: Accepted (202)
-            else Duplicate measurementId
-                DB-->>CORE: Already exists
-                CORE-->>API: Idempotent duplicate (200)
-            end
-            API-->>NR: Success
-        end
-        opt Network error or server error
-            NR->>NR: Retry with the same measurementId and backoff
-        end
-    end
+```text
+  [Gateway]       [Mosquitto]        [Node-RED]           [API]             [CORE]          [MongoDB]
+      |                |                  |                  |                 |                |
+      |-- MQTT QoS 1 ->|                  |                  |                 |                |
+      |                |-- telemetry ---->|                  |                 |                |
+      |                |                  |-- validate ------|                 |                |
+      |                |                  |  and label       |                 |                |
+      |                |                  |                  |                 |                |
+      |                |                  |  INVALID --------+--> rejection log                 |
+      |                |                  |  (do not forward)                                  |
+      |                |                  |                                                   |
+      |                |                  |  VALID: POST /api/ingest/measurements              |
+      |                |                  |  + service token                                  |
+      |                |                  |----------------->|                 |                |
+      |                |                  |                  |-- internal ---->|                |
+      |                |                  |                  |   HTTP/token    |                |
+      |                |                  |                  |                 |-- validate     |
+      |                |                  |                  |                 |   schema,      |
+      |                |                  |                  |                 |   device,      |
+      |                |                  |                  |                 |   range,       |
+      |                |                  |                  |                 |   approval,    |
+      |                |                  |                  |                 |   Thing Desc.  |
+      |                |                  |                  |                 |                |
+      |                |                  |                  |                 |-- insert by -->|
+      |                |                  |                  |                 | measurementId |
+      |                |                  |                  |                 |<-- stored -----|
+      |                |                  |<-- 202 new or 200 duplicate -------|                |
+      |                |                  |                  |                 |                |
+      |                |                  |  Validation error: log; do not retry permanently   |
+      |                |                  |  Network/5xx: retry using the same measurementId    |
 ```
 
 #### 2. Sign-in and authorized dashboard data
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Staff as Museum staff
-    participant PWA as Client or Admin PWA
-    participant API as API WAR
-    participant IAM as IAM WAR
-    participant CORE as CORE WAR
-    participant DB as MongoDB
+```text
+  SIGN IN
+  Museum staff        Client/Admin PWA           API WAR              IAM WAR           MongoDB
+       |                       |                    |                    |                 |
+       |-- enter details ----->|                    |                    |                 |
+       |                       |-- POST /api/auth/login ---------------->|                 |
+       |                       |                    |-- verify account ->|                 |
+       |                       |                    |                    |-- read user --->|
+       |                       |                    |                    |<-- account -----|
+       |                       |                    |<-- identity/role --|                 |
+       |                       |<-- JWT + profile --|                    |                 |
 
-    Staff->>PWA: Enter sign-in details
-    PWA->>API: POST /api/auth/login
-    API->>IAM: Validate credentials and account
-    IAM->>DB: Read account and password hash
-    DB-->>IAM: Account record
-    IAM-->>API: Authenticated identity, role, and permissions
-    API-->>PWA: Access JWT and user profile
+  READ AN AUTHORIZED ZONE
+       |                       |                    |                    |                 |
+       |-- open zone --------->|                    |                    |                 |
+       |                       |-- GET measurements + Bearer JWT ------->|                 |
+       |                       |                    |-- revalidate JWT ->|                 |
+       |                       |                    |<-- identity/role --|                 |
+       |                       |                    |                    |                 |
+       |                       |                    |-- check role and zone                |
+       |                       |                    |-- request data ---> CORE WAR        |
+       |                       |                    |                    |-- read records ->|
+       |                       |                    |                    |<-- measurements -|
+       |                       |<-- authorized JSON result --------------|                 |
+       |<-- readings, status, and freshness -----------------------------|                 |
 
-    Staff->>PWA: Open an authorized zone
-    PWA->>API: GET /api/measurements/latest + Bearer JWT
-    API->>IAM: Revalidate JWT and current account
-    IAM-->>API: Authenticated user and role
-    API->>API: Enforce role and zone permissions
-    API->>CORE: Request permitted measurements
-    CORE->>DB: Read measurement records
-    DB-->>CORE: Measurements
-    CORE-->>API: Authorized result
-    API-->>PWA: JSON response
-    PWA-->>Staff: Render readings and freshness
+  The browser talks only to the public API; IAM, CORE, and MongoDB remain server-side.
 ```
 
 The browser never connects directly to IAM, CORE, or MongoDB. Authorization is enforced by the backend on each protected request, not by hiding controls in the UI.
 
 #### 3. Assistant question, RAG, and optional MCP tool call
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor Staff as Signed-in staff
-    participant PWA as Client PWA
-    participant CHAT as AiChatResource / AiChatService
-    participant INDEX as GuidanceIndex
-    participant EMB as Embedding provider
-    participant LLM as Chat model
-    participant MCP as MCP endpoint /api/mcp
-    participant TOOLS as MuseumTools
-    participant CORE as CORE data services
+```text
+  [Staff]
+     |
+     v
+  [Client PWA] -- POST /api/ai/chat + user JWT --> [AiChatResource / AiChatService]
+                                                         |
+                  +--------------------------------------+-------------------+
+                  |                                                          |
+                  v                                                          v
+          [GuidanceIndex]                                           [Configured chat LLM]
+                  |                                                          |
+        +---------+----------+                                  answer / optional tool request
+        |                    |                                                 |
+        v                    v                                                 | if requested
+  [Approved guide      [Embedding model]                                       v
+   Markdown files]       optional                                  [MCP Streamable HTTP]
+                             |                                      POST /api/mcp + same JWT
+                             +--> vectors in an in-memory index                 |
+                                                                                 v
+                                                              [McpServer -> registry -> MuseumTools]
+                                                                                 |
+                                                 +-------------------------------+----------------+
+                                                 |                                                |
+                                                 v                                                v
+                                      [CORE: authorized live data]                    [GuidanceIndex]
+                                                 |                                                |
+                                                 +-------------------- tool result ---------------+
+                                                                      |
+                                                                      v
+                                                        [AiChatService -> chat LLM]
+                                                                      |
+                                                                      v
+                                    [PWA shows answer + used tools + source references]
 
-    Staff->>PWA: Ask a conservation question
-    PWA->>CHAT: POST /api/ai/chat + user JWT
-    CHAT->>INDEX: Search approved guide chunks
-    opt Embeddings configured and available
-        INDEX->>EMB: Embed guides on first search, then the query
-        EMB-->>INDEX: Vectors
-        INDEX->>INDEX: Similarity search in in-memory store
-    end
-    opt No vector results or embeddings unavailable
-        INDEX->>INDEX: Accent-insensitive keyword fallback
-    end
-    INDEX-->>CHAT: Ranked excerpts with titles and references
-    CHAT->>LLM: User question plus retrieved context
-
-    opt Model requests a museum tool
-        LLM-->>CHAT: Tool request
-        CHAT->>MCP: tools/call + forwarded user JWT
-        MCP->>TOOLS: Validate and execute read-only tool
-        opt Tool needs live museum data
-            TOOLS->>CORE: Read authorized zones, devices, or measurements
-            CORE-->>TOOLS: Museum data
-        end
-        TOOLS-->>MCP: Tool result
-        MCP-->>CHAT: MCP result
-        CHAT->>LLM: Continue with tool result
-    end
-
-    LLM-->>CHAT: Answer
-    CHAT-->>PWA: Answer, used tools, and source references
-    PWA-->>Staff: Display answer and citations
+  Retrieval behavior:
+    embeddings configured and successful -> vector similarity search
+    otherwise / no qualifying vector hit -> keyword fallback
 ```
 
 The initial guide retrieval is performed by the API before the model response. MCP tool calls are optional and remain read-only; the same user's JWT is forwarded so each call uses that user's permissions.
 
 #### 4. Device discovery and approval
 
-```mermaid
-flowchart LR
-    A["Gateway publishes<br/>Thing Description"] --> B["Node-RED validates<br/>announcement"]
-    B --> C["POST /api/things<br/>service token"]
-    C --> D["CORE registers device<br/>as pending"]
-    D --> E{"ADMIN reviews<br/>device and description"}
-    E -->|"Approve"| F["Device becomes active"]
-    E -->|"Reject"| G["Device becomes rejected"]
-    F --> H["Measurements may enter<br/>the validation chain"]
-    G --> I["Measurements are refused"]
+```text
+  Gateway publishes Thing Description
+                  |
+                  v
+  Node-RED validates announcement
+                  |
+                  v
+  POST /api/things (ingestion service token)
+                  |
+                  v
+  CORE records device as PENDING
+                  |
+                  v
+         ADMIN reviews device
+             /           \
+       APPROVE             REJECT
+          |                   |
+          v                   v
+  Device becomes ACTIVE   Device becomes REJECTED
+          |                   |
+          v                   v
+  Measurements enter      Measurements are
+  validation chain        refused
 ```
 
 ## Project components
@@ -281,7 +317,7 @@ The local host aliases and trusted development certificate must be configured fi
 
 ### Prerequisites
 
-- Java 25 and Maven
+- Java 25 JDK and Maven. The middleware currently compiles with Java 21 compatibility (`maven.compiler.release=21` in `middleware/pom.xml`).
 - WildFly 42 for the full backend deployment
 - Node.js and npm for the PWAs
 - Docker Desktop with Compose for the isolated MongoDB sandbox and optional IoT services
