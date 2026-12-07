@@ -1,0 +1,7 @@
+[Unit]
+Description=Smart Museum health check (API, HTTPS, WildFly, MongoDB, disk, certificate, backups)
+After=smart-museum-wildfly.service docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/smart-museum/bin/healthcheck.sh

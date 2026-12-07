@@ -83,6 +83,7 @@ jobs:
         run: |
           bash deployment/tests/test-backup-db.sh
           bash deployment/tests/test-backup-daily.sh
+          bash deployment/tests/test-healthcheck.sh
           bash deployment/tests/test-prepare-data-volume.sh
           bash deployment/tests/test-m4-provision.sh
       - name: M5 bootstrap and readiness contract tests
