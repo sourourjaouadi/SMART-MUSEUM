@@ -24,9 +24,13 @@ blocked_missing() {
 
 if [ -r /etc/os-release ]; then
   . /etc/os-release
-  [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] && record PASS "Operating system: Ubuntu 24.04" || record FAIL "Operating system mismatch: found ${PRETTY_NAME:-unknown}; remediation: use Ubuntu 24.04 x86_64."
+  if [ "${ID:-}" = ubuntu ] && { [ "${VERSION_ID:-}" = 24.04 ] || [ "${VERSION_ID:-}" = 26.04 ]; }; then
+    record PASS "Operating system: Ubuntu ${VERSION_ID}"
+  else
+    record FAIL "Operating system mismatch: found ${PRETTY_NAME:-unknown}; remediation: use Ubuntu 26.04 (or 24.04) x86_64."
+  fi
 else
-  record FAIL "Operating system is unknown; remediation: run on Ubuntu 24.04."
+  record FAIL "Operating system is unknown; remediation: run on Ubuntu 26.04 (or 24.04)."
 fi
 case "$(uname -m 2>/dev/null || true)" in x86_64|amd64) record PASS "Architecture: x86_64";; *) record FAIL "Architecture unsupported: $(uname -m 2>/dev/null); remediation: use x86_64.";; esac
 

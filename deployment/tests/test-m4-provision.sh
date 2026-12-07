@@ -114,7 +114,7 @@ order=$(grep -oE "$MUTATING" "$STATE/calls" | paste -sd' ')
 [ "$order" = "create-budget import-key-pair create-security-group authorize-security-group-ingress authorize-security-group-ingress authorize-security-group-ingress run-instances create-volume attach-volume allocate-address associate-address" ] \
   && ok "apply order: budget first, 3 ingress rules, instance, volume, EIP" || ko "apply order" "$order"
 grep -q 'run-instances .*HttpTokens=required' "$STATE/calls" && grep -q 'run-instances .*Encrypted=true' "$STATE/calls" \
-  && grep -q 'run-instances .*ami-0123456789abcdef0' "$STATE/calls" && ok "instance: Ubuntu 24.04 AMI, IMDSv2 required, encrypted root" || ko "run-instances args" "$(grep run-instances "$STATE/calls")"
+  && grep -q 'run-instances .*ami-0123456789abcdef0' "$STATE/calls" && ok "instance: Ubuntu 26.04 AMI, IMDSv2 required, encrypted root" || ko "run-instances args" "$(grep run-instances "$STATE/calls")"
 grep -q 'create-volume .*--size 20 --volume-type gp3 --encrypted' "$STATE/calls" && grep -q 'create-volume .*eu-north-1a' "$STATE/calls" \
   && ok "data volume: 20 GiB gp3 encrypted in the instance AZ" || ko "create-volume args" "$(grep create-volume "$STATE/calls")"
 grep -q 'authorize-security-group-ingress .*--port 22 --cidr 203.0.113.7/32' "$STATE/calls" && ! grep -q -- '--port 8883' "$STATE/calls" \

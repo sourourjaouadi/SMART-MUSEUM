@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# First setup of an Ubuntu 24.04 server. Run as root from a checkout of the repository.
+# First setup of an Ubuntu 24.04 or 26.04 server. Run as root from a checkout of the repository.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 [ "$(id -u)" = 0 ] || die "Run as root."
@@ -7,13 +7,7 @@ load_hosts
 
 # M5 bootstrap guardrails: refuse unsupported hosts before installing or starting anything.
 if [ "${SMART_MUSEUM_TEST:-0}" != 1 ]; then
-  [ -r /etc/os-release ] || die "Cannot identify the operating system."
-  . /etc/os-release
-  [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] || die "Ubuntu 24.04 is required (found ${PRETTY_NAME:-unknown})."
-  case "$(uname -m)" in
-    x86_64|amd64) ;;
-    *) die "x86_64/amd64 architecture is required (found $(uname -m))." ;;
-  esac
+  check_os  # Ubuntu 24.04 or 26.04, x86_64 (lib.sh)
 fi
 VERSION=42.0.0.Final
 SHA1=95d45f6b4eeeddeefb17aa329800ce90929799c8

@@ -124,7 +124,7 @@ pub() { curl -sS -m 10 --resolve "$1:443:127.0.0.1" "${@:3}" "https://$1$2"; }
 edge_owner_is_java() { ss -ltnpH 'sport = :443' | grep -q '"java"' && ss -ltnpH 'sport = :80' | grep -q '"java"'; }
 edge_cert_trusted() {
   local h
-  for h in "$CLIENT_HOST" "$ADMIN_HOST" "$API_HOST"; do
+  for h in $PUBLIC_HOSTS; do
     openssl s_client -connect 127.0.0.1:443 -servername "$h" -verify_hostname "$h" < /dev/null 2>&1 \
       | grep -q 'Verify return code: 0 (ok)' || return 1
   done
@@ -147,7 +147,7 @@ edge_xff_ignored() { # a forged X-Forwarded-Proto on port 80 must not avoid the 
   [[ "$code" =~ ^30[1278]$ ]]
 }
 check edge-owner "WildFly (java) owns ports 80 and 443" edge_owner_is_java
-check edge-cert "Let's Encrypt certificate on 443 trusted for the three names" edge_cert_trusted
+check edge-cert "Let's Encrypt certificate on 443 trusted for every public name" edge_cert_trusted
 check edge-cert-expiry "public certificate valid for 14+ days" sh -c "openssl s_client -connect 127.0.0.1:443 -servername '$API_HOST' < /dev/null 2> /dev/null | openssl x509 -noout -checkend 1209600"
 check edge-tls11-refused "TLS 1.1 refused on 443" refused sh -c "openssl s_client -connect 127.0.0.1:443 -servername '$API_HOST' -tls1_1 < /dev/null 2>&1 | grep -q 'Cipher is [A-Z]'"
 check edge-redirect "HTTP 80 redirects to HTTPS" edge_redirects
@@ -157,6 +157,18 @@ check edge-api-health "https://$API_HOST/api/health mongo UP" sh -c "curl -fsS -
 check edge-core-hidden "/core/health is 404 on the public API host" edge_status 404 --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/core/health"
 check edge-unknown-host "unknown host names get 404" edge_status 404 -H 'Host: unknown.invalid' http://127.0.0.1/
 check edge-no-welcome "no WildFly welcome page or http-invoker by IP" edge_status 404 http://127.0.0.1/wildfly-services
+edge_client_redirect() { # every old Client name -> 301 https://CLIENT_HOST/same/path?query, on 443 and 80
+  local h out
+  for h in $CLIENT_REDIRECT_HOSTS; do
+    out=$(curl -s -o /dev/null -m 10 -w '%{http_code} %{redirect_url}' --resolve "$h:443:127.0.0.1" "https://$h/zones?x=1")
+    [ "$out" = "301 https://$CLIENT_HOST/zones?x=1" ] || return 1
+    out=$(curl -s -o /dev/null -m 10 -w '%{http_code} %{redirect_url}' --resolve "$h:80:127.0.0.1" "http://$h/")
+    [ "$out" = "301 https://$CLIENT_HOST/" ] || return 1
+  done
+}
+if [ -n "$CLIENT_REDIRECT_HOSTS" ]; then
+  check edge-client-redirect "old Client names ($CLIENT_REDIRECT_HOSTS) -> 301 https://$CLIENT_HOST" edge_client_redirect
+fi
 check edge-nginx-off "Nginx is not serving (stopped or absent)" refused systemctl is-active --quiet nginx
 
 # ---- MongoDB authentication, configuration and storage ------------------------------------------

@@ -57,6 +57,30 @@ batch_lines_ok() { # every command between batch and run-batch is an operation w
 }
 out=$(batch_lines_ok) && ok "template: every batch line is a well-formed operation" || ko "template: malformed batch line" "$out"
 
+# ---- 1b. Old Client names redirected to CLIENT_HOST (CLIENT_REDIRECT_HOSTS) ----------------------------
+R="$WORK/redirect.cli"
+sed -e 's/@CLIENT_HOST@/www.example.org/g' -e 's/@CLIENT_REDIRECT_ALIASES@/"client.example.org","old.example.org"/g' \
+    "$P/wildfly-client-redirect.cli.template" | grep -v '^#' > "$R"
+t "redirect template: no placeholder left after rendering" sh -c "! grep -q '@[A-Z_]*@' '$R'"
+t "redirect template: 301 to https://CLIENT_HOST with path and query, ACME excluded" grep -qF "expression=\"not path-prefix('/.well-known/acme-challenge') -> { set(attribute='%{o,Location}', value='https://www.example.org%U%q'); response-code(301) }\"" "$R"
+t "redirect template: host with every old name, ACME location, HSTS on HTTPS" sh -c "grep -qF 'host=client-redirect-host:add(alias=[\"client.example.org\",\"old.example.org\"])' '$R' && grep -qF 'host=client-redirect-host/location=\\/.well-known\\/acme-challenge:add(handler=museum-acme)' '$R' && grep -qF 'host=client-redirect-host/filter-ref=museum-hsts:add(predicate=\"secure\")' '$R'"
+{ echo batch; cat "$R"; echo run-batch; } > "$WORK/rb.cli"
+out=$(CLI="$WORK/rb.cli"; batch_lines_ok) && ok "redirect template: every line is a well-formed operation" || ko "redirect template: malformed line" "$out"
+t "configure-wildfly.sh inserts the redirect block only when CLIENT_REDIRECT_HOSTS is set" sh -c "grep -qF 'if [ -n \"\$CLIENT_REDIRECT_HOSTS\" ]' '$P/configure-wildfly.sh' && grep -qF 'wildfly-client-redirect.cli.template' '$P/configure-wildfly.sh'"
+hosts_env() { # hosts_env REDIRECTS -> PUBLIC_HOSTS printed by load_hosts, or failure
+  local c="$WORK/conf-$RANDOM"; mkdir -p "$c"
+  printf 'CLIENT_HOST=www.example.org\nADMIN_HOST=admin.example.org\nAPI_HOST=api.example.org\nCLIENT_REDIRECT_HOSTS="%s"\n' "$1" > "$c/server.env"
+  ( SMART_MUSEUM_CONF=$c; . "$P/lib.sh"; load_hosts; echo "$PUBLIC_HOSTS" )
+}
+eq() { [ "$1" = "$2" ]; }
+t "lib.sh: redirect names added to PUBLIC_HOSTS (certificate names)" eq "$(hosts_env client.example.org 2>&1)" 'www.example.org admin.example.org api.example.org client.example.org'
+t "lib.sh: no redirect names -> the three names" eq "$(hosts_env '' 2>&1)" 'www.example.org admin.example.org api.example.org'
+hosts_refused() { ! hosts_env "$1" > /dev/null 2>&1; }
+t "lib.sh: redirect name equal to a served name refused" hosts_refused admin.example.org
+t "lib.sh: invalid redirect name refused" hosts_refused Client.Example.org
+t "enable-https.sh: certificate covers every public name, re-issued when one is missing" sh -c "grep -qF 'for h in \$PUBLIC_HOSTS; do domains+=(-d \"\$h\"); done' '$P/enable-https.sh' && grep -qF -- '--expand' '$P/enable-https.sh'"
+t "enable-https.sh: refuses a name that does not resolve to this server" grep -qF 'Fix its DNS record first' "$P/enable-https.sh"
+
 U="$P/smart-museum-wildfly.service"
 t "unit: runs as smartmuseum" grep -qx 'User=smartmuseum' "$U"
 t "unit: only CAP_NET_BIND_SERVICE (ambient and bounding)" sh -c "grep -qx 'AmbientCapabilities=CAP_NET_BIND_SERVICE' '$U' && grep -qx 'CapabilityBoundingSet=CAP_NET_BIND_SERVICE' '$U'"
