@@ -117,6 +117,11 @@ public class ConversationStore {
         this(persistence, Clock.systemUTC());
     }
 
+    public ConversationStore() {
+        this.clock = Clock.systemUTC();
+        this.persistence = null;
+    }
+
     ConversationStore(Persistence persistence, Clock clock) {
         if (persistence == null || clock == null) throw new IllegalArgumentException("Persistence and clock are required.");
         this.persistence = persistence;

@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 @EnabledIfSystemProperty(named = "gemini.smoke", matches = "true")
 class GeminiSmokeTest {
-    private static final String MCP_TOKEN = "gemini-smoke-user-jwt";
+    private static final String MCP_TOKEN = "test-token";
     private HttpServer mcpServer;
 
     @AfterEach
