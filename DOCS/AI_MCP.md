@@ -68,8 +68,11 @@ n'importe quel client MCP muni d'un JWT.
 - **Audit** : une ligne `java.util.logging` par appel d'outil (logger `tn.supcom.museum.api.mcp.audit`).
   Exemple :
   `MCP tool call user=… role=CLIENT tool=getLatestMeasurements args={zoneId=salle-02} outcome=DENIED`.
-  Les arguments sont tronqués et débarrassés des caractères de contrôle. Les valeurs possibles de
-  `outcome` sont `OK`, `DENIED`, `NOT_FOUND`, `INVALID`, `UNAVAILABLE` et `ERROR`.
+  Les arguments sont tronqués et débarrassés des caractères de contrôle. Les noms d'arguments
+  ressemblant à des secrets (`apiKey`, `authorization`, `token`, `secret`, `password`, `credential`,
+  `jwt`, `cookie`, `*key`) et les valeurs de type jeton Bearer, clé Google ou JWT sont remplacés par
+  `***` ; le texte libre de `query` n'est jamais journalisé. Les valeurs possibles de `outcome` sont
+  `OK`, `DENIED`, `NOT_FOUND`, `INVALID`, `UNAVAILABLE` et `ERROR`.
 
 ## 3. Outils (tous en lecture seule)
 

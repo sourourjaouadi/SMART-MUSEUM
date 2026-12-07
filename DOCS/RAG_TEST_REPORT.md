@@ -241,7 +241,9 @@ Chaque résultat porte `title`, `reference`, `text` et `score`. L'assistant renv
 | `middleware/config/prod.env.example` | distinction `AI_MODEL` / `AI_EMBEDDING_MODEL` |
 
 Aucun changement de contrat OpenAPI, de la PWA, de l'authentification, de MCP ou de la persistance des
-conversations n'a été nécessaire. Aucun commit ni push n'a été effectué.
+conversations n'a été nécessaire. Pendant la validation, le commit `18dbb1d` est apparu dans
+l'historique (auteur : `sourourjaouadi`) ; l'agent n'a exécuté ni `git commit`, ni `git push`, et n'a
+pas réécrit l'historique.
 
 ## 10. Commandes PowerShell exécutées
 
@@ -297,4 +299,6 @@ Le RAG de conservation est prêt pour la démonstration et pour un usage product
 - les sources sont attribuées, persistées et affichées ;
 - les limites (mémoire, coût, corpus, redémarrage) sont explicites et documentées.
 
-Aucune action de commit, de push ou de déploiement n'a été réalisée.
+Aucune action de commit, de push ou de déploiement n'a été exécutée par l'agent. Le commit
+`18dbb1d` présent dans l'historique a été créé pendant la validation (auteur : `sourourjaouadi`) et
+n'a pas été poussé.

@@ -15,11 +15,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 
 /**
  * Serveur MCP minimal (outils seulement) : JSON-RPC 2.0 sur le transport "Streamable HTTP", reponses
@@ -260,7 +262,10 @@ public class McpServer {
         StringBuilder sb = new StringBuilder("{");
         for (Map.Entry<String, JsonNode> field : arguments.properties()) {
             if (sb.length() > 1) sb.append(", ");
-            sb.append(clean(field.getKey(), 32)).append('=').append(clean(field.getValue().asText(field.getValue().toString()), 80));
+            String name = clean(field.getKey(), 32);
+            String value = secretName(name) ? "***"
+                    : cleanValue(field.getValue().asText(field.getValue().toString()));
+            sb.append(name).append('=').append(value);
             if (sb.length() > 300) {
                 sb.append("...");
                 break;
@@ -268,6 +273,27 @@ public class McpServer {
         }
         return sb.append('}').toString();
     }
+
+    /** Noms d'arguments qui ne doivent jamais apparaitre en clair dans la piste d'audit. */
+    private static boolean secretName(String name) {
+        String normalized = name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+        return normalized.endsWith("key") || normalized.contains("apikey")
+                || normalized.contains("authorization") || normalized.contains("token")
+                || normalized.contains("secret") || normalized.contains("password")
+                || normalized.contains("credential") || normalized.contains("jwt")
+                || normalized.contains("cookie") || normalized.equals("query");
+    }
+
+    /** Valeurs ressemblant a un secret (jeton Bearer, cle Google, JWT) : masquees meme sous un nom anodin. */
+    private static String cleanValue(String value) {
+        String raw = value == null ? "" : value;
+        if (BEARER.matcher(raw).find() || GOOGLE_KEY.matcher(raw).find() || JWT.matcher(raw).find()) return "***";
+        return clean(raw, 80);
+    }
+
+    private static final Pattern BEARER = Pattern.compile("(?i)bearer\\s+[a-z0-9._~+/=-]{8,}");
+    private static final Pattern GOOGLE_KEY = Pattern.compile("AIza[0-9A-Za-z_-]{16,}");
+    private static final Pattern JWT = Pattern.compile("eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]*");
 
     private static String clean(String value, int max) {
         String v = value == null ? "" : value.replaceAll("[\\p{Cntrl}]", " ");

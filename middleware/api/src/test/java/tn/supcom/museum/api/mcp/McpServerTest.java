@@ -218,6 +218,86 @@ class McpServerTest {
         assertEquals(0, historyReads.get());
     }
 
+    @Test
+    void aNonAdminRoleNeverGainsGlobalScopeThroughEmptyOrPartialZoneAssignments() throws Exception {
+        AuthenticatedUser noZones = new AuthenticatedUser("client-no-zone", "CLIENT", List.of());
+        JsonNode empty = json(call(noZones, toolCall("listMyZones", "{}"))).path("result").path("structuredContent");
+        assertEquals("CLIENT", empty.path("role").asText());
+        assertEquals(0, empty.path("zones").size());
+
+        JsonNode latest = json(call(noZones, toolCall("getLatestMeasurements", "{\"zoneId\":\"salle-01\"}"))).path("result");
+        assertTrue(latest.path("isError").asBoolean());
+        assertEquals("Accès à cette zone non autorisé.", latest.path("content").get(0).path("text").asText());
+        JsonNode status = json(call(noZones, toolCall("getDeviceStatus", "{}"))).path("result").path("structuredContent");
+        assertEquals(0, status.path("devices").size());
+        JsonNode history = json(call(noZones, toolCall("getHistoricalMeasurements",
+                "{\"deviceId\":\"bme280-01\",\"property\":\"temperature\"}"))).path("result");
+        assertTrue(history.path("isError").asBoolean());
+        assertEquals("Appareil introuvable.", history.path("content").get(0).path("text").asText());
+
+        // Only the exact ADMIN role bypasses zones; an unknown role with one zone stays restricted.
+        AuthenticatedUser nearAdmin = new AuthenticatedUser("near-admin", "SUPERADMIN", List.of("salle-01"));
+        JsonNode restricted = json(call(nearAdmin, toolCall("listMyZones", "{}"))).path("result").path("structuredContent");
+        assertEquals(1, restricted.path("zones").size());
+        assertEquals("salle-01", restricted.path("zones").get(0).path("zoneId").asText());
+        JsonNode denied = json(call(nearAdmin, toolCall("getLatestMeasurements", "{\"zoneId\":\"salle-02\"}"))).path("result");
+        assertTrue(denied.path("isError").asBoolean());
+        assertEquals("Accès à cette zone non autorisé.", denied.path("content").get(0).path("text").asText());
+    }
+
+    @Test
+    void allToolsRejectMissingWrongTypedAndOutOfRangeArguments() throws Exception {
+        assertInvalid(call(McpFixtures.ADMIN, toolCall("listMyZones", "{\"x\":1}")), "argument inconnu : x");
+        assertInvalid(call(McpFixtures.ADMIN, toolCall("getLatestMeasurements", "{\"zoneId\":\"   \"}")),
+                "zoneId est obligatoire");
+        assertInvalid(call(McpFixtures.ADMIN, toolCall("getLatestMeasurements", "[]")),
+                "arguments doit être un objet JSON");
+        assertInvalid(call(McpFixtures.ADMIN, toolCall("getDeviceStatus", "{\"zoneId\":42}")),
+                "zoneId doit être une chaîne");
+        assertInvalid(call(McpFixtures.ADMIN, toolCall("searchApprovedGuidance", "{}")),
+                "query est obligatoire");
+        assertInvalid(call(McpFixtures.ADMIN, toolCall("searchApprovedGuidance", "{\"query\":42}")),
+                "query doit être une chaîne");
+        assertInvalid(call(McpFixtures.ADMIN, toolCall("searchApprovedGuidance",
+                "{\"query\":\"humidité\",\"topK\":0}")), "topK doit être entre 1 et 5");
+        assertInvalid(call(McpFixtures.ADMIN, toolCall("searchApprovedGuidance",
+                "{\"query\":\"humidité\",\"topK\":6}")), "topK doit être entre 1 et 5");
+    }
+
+    @Test
+    void auditRedactsSecretLikeArgumentsAndFreeTextQuestions() throws Exception {
+        String apiKey = "AIzaSyD-fake-secret-0123456789";
+        String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjbGllbnQifQ.c2lnbmF0dXJl";
+        String body = toolCall("getLatestMeasurements", "{\"zoneId\":\"" + jwt + "\",\"apiKey\":\"" + apiKey
+                + "\",\"authorization\":\"Bearer " + jwt + "\",\"password\":\"hunter2\",\"secret\":\"s3cr3t\"}");
+
+        JsonNode rejected = json(call(McpFixtures.ADMIN, body));
+        assertEquals(-32602, rejected.path("error").path("code").asInt());
+        String invalidAudit = audit.getLast();
+        assertTrue(invalidAudit.contains("apiKey=***"), invalidAudit);
+        assertTrue(invalidAudit.contains("authorization=***"), invalidAudit);
+        assertTrue(invalidAudit.contains("password=***"), invalidAudit);
+        assertTrue(invalidAudit.contains("secret=***"), invalidAudit);
+        assertTrue(invalidAudit.contains("zoneId=***"), invalidAudit);
+        for (String secret : List.of(apiKey, jwt, "hunter2", "s3cr3t", "Bearer ")) {
+            assertFalse(invalidAudit.contains(secret), invalidAudit);
+        }
+
+        String question = "Mon traitement médical confidentiel pour la salle-01";
+        JsonNode ok = json(call(McpFixtures.CLIENT_SALLE_01, toolCall("searchApprovedGuidance",
+                "{\"query\":\"" + question + "\",\"topK\":1}"))).path("result");
+        assertFalse(ok.path("isError").asBoolean(), ok.toString());
+        String successAudit = audit.getLast();
+        assertTrue(successAudit.contains("query=***"), successAudit);
+        assertFalse(successAudit.contains(question), successAudit);
+    }
+
+    private static void assertInvalid(McpServer.Reply reply, String expected) throws Exception {
+        JsonNode error = json(reply).path("error");
+        assertEquals(-32602, error.path("code").asInt(), reply.body());
+        assertTrue(error.path("message").asText().contains(expected), error.toString());
+    }
+
     // 3. JSON-RPC errors ---------------------------------------------------------------------------
 
     @Test

@@ -259,6 +259,25 @@ class GeminiProviderTest {
     }
 
     @Test
+    void geminiGeneratedArgumentsCannotBypassMcpZoneAuthorization() throws IOException {
+        String baseUrl = startGemini((call, request) -> call == 1
+                ? new Response(200, functionCallBody("getLatestMeasurements", "{\"zoneId\":\"salle-02\"}"))
+                : new Response(200, textBody("Accès refusé : la zone demandée n'est pas autorisée.")));
+        AiChatService service = service(geminiConfig(baseUrl, MODEL, API_KEY), Duration.ofSeconds(3));
+
+        AiChatResponse response = service.chat(McpFixtures.CLIENT_SALLE_01, MCP_TOKEN,
+                new AiChatRequest("Donne les mesures de la salle-02.", null));
+
+        assertEquals("gemini", response.mode);
+        assertTrue(response.toolsUsed.contains("getLatestMeasurements"), response.toolsUsed.toString());
+        String secondRequest = lastGeminiRequest.get();
+        assertTrue(secondRequest.contains("non autoris"), "the refusal is returned to Gemini: " + secondRequest);
+        assertFalse(secondRequest.contains("71.0"), "salle-02 measurement reached the model");
+        assertFalse(secondRequest.contains("sim-bme280-02"), "salle-02 device reached the model");
+        assertFalse(response.answer.contains("71.0"), response.answer);
+    }
+
+    @Test
     void mockModeRemainsUsableWithoutAnyGeminiCredential() {
         AiChatService service = service(AiConfig.of(Map.of("AI_MODE", "mock")), Duration.ofSeconds(2));
 
