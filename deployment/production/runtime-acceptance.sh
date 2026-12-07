@@ -44,7 +44,7 @@ check() { # check <id> <detail> <command...>
   if "$@" > /dev/null 2>&1; then record PASS "$id" "$detail"; else record FAIL "$id" "$detail"; fi
 }
 refused() { ! "$@"; }
-proxied() { curl -fsS -m 10 -H "Host: $1" -H "X-Forwarded-Proto: https" "http://127.0.0.1:8180$2"; }
+proxied() { curl -fsS -m 10 --resolve "$1:443:127.0.0.1" "https://$1$2"; }
 internal() { curl -fsS -m 10 --cacert "$CERT" "https://localhost:8443$1"; }
 mongo_eval() { docker exec "$container" mongosh --quiet --norc --eval "$1"; }
 # Authenticated as the application user; the password goes through the environment, never argv.
@@ -107,7 +107,7 @@ check tls-api-trust-config "INTERNAL_TLS_CA_CERT points to internal.crt" test "$
 
 # ---- Applications (real WARs) ---------------------------------------------------------------------
 check api-health "API /api/health status UP and mongo UP (API -> CORE over TLS -> MongoDB)" \
-  sh -c "curl -fsS -m 10 -H 'Host: $API_HOST' -H 'X-Forwarded-Proto: https' http://127.0.0.1:8180/api/health | grep -q '\"mongo\":\"UP\"'"
+  sh -c "curl -fsS -m 10 --resolve '$API_HOST:443:127.0.0.1' https://$API_HOST/api/health | grep -q '\"mongo\":\"UP\"'"
 check core-health "CORE health mongo UP (authenticated)" sh -c "curl -fsS -m 10 --cacert '$CERT' https://localhost:8443/core/health | grep -q '\"mongo\":\"UP\"'"
 check iam-health "IAM health mongo UP (authenticated)" sh -c "curl -fsS -m 10 --cacert '$CERT' https://localhost:8443/iam/health | grep -q '\"mongo\":\"UP\"'"
 check core-not-public "CORE not served on the public listener" refused proxied "$API_HOST" /core/health
@@ -115,9 +115,9 @@ check iam-not-public "IAM not served on the public listener" refused proxied "$A
 check client-served "Client PWA index on $CLIENT_HOST" proxied "$CLIENT_HOST" /
 check admin-served "Admin PWA index on $ADMIN_HOST" proxied "$ADMIN_HOST" /
 check ingest-needs-token "POST /api/ingest/measurements without token -> 401" sh -c \
-  "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'Host: $API_HOST' -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8180/api/ingest/measurements)\" = 401 ]"
-check ai-chat-needs-token "POST /api/ai/chat without token -> 401" sh -c   "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'Host: $API_HOST' -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' -d '{\"message\":\"test\"}' http://127.0.0.1:8180/api/ai/chat)\" = 401 ]"
-check mcp-needs-token "POST /api/mcp without token -> 401" sh -c   "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'Host: $API_HOST' -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8180/api/mcp)\" = 401 ]"
+  "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST --resolve '$API_HOST:443:127.0.0.1' -H 'Content-Type: application/json' -d '{}' https://$API_HOST/api/ingest/measurements)\" = 401 ]"
+check ai-chat-needs-token "POST /api/ai/chat without token -> 401" sh -c   "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST --resolve '$API_HOST:443:127.0.0.1' -H 'Content-Type: application/json' -d '{\"message\":\"test\"}' https://$API_HOST/api/ai/chat)\" = 401 ]"
+check mcp-needs-token "POST /api/mcp without token -> 401" sh -c   "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST --resolve '$API_HOST:443:127.0.0.1' -H 'Content-Type: application/json' -d '{}' https://$API_HOST/api/mcp)\" = 401 ]"
 
 # ---- Public edge: WildFly serves 80/443 itself (no reverse proxy) ------------------------------------
 pub() { curl -sS -m 10 --resolve "$1:443:127.0.0.1" "${@:3}" "https://$1$2"; }
