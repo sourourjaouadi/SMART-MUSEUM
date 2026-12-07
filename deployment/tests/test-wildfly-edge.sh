@@ -70,7 +70,7 @@ t "configure-wildfly.sh inserts the redirect block only when CLIENT_REDIRECT_HOS
 hosts_env() { # hosts_env REDIRECTS -> PUBLIC_HOSTS printed by load_hosts, or failure
   local c="$WORK/conf-$RANDOM"; mkdir -p "$c"
   printf 'CLIENT_HOST=www.example.org\nADMIN_HOST=admin.example.org\nAPI_HOST=api.example.org\nCLIENT_REDIRECT_HOSTS="%s"\n' "$1" > "$c/server.env"
-  ( SMART_MUSEUM_CONF=$c; . "$P/lib.sh"; load_hosts; echo "$PUBLIC_HOSTS" )
+  ( export SMART_MUSEUM_CONF=$c; . "$P/lib.sh"; load_hosts; echo "$PUBLIC_HOSTS" )
 }
 eq() { [ "$1" = "$2" ]; }
 t "lib.sh: redirect names added to PUBLIC_HOSTS (certificate names)" eq "$(hosts_env client.example.org 2>&1)" 'www.example.org admin.example.org api.example.org client.example.org'

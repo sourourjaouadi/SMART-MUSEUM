@@ -27,6 +27,7 @@ load_hosts() {
     case " $CLIENT_HOST $ADMIN_HOST $API_HOST " in *" $h "*) die "CLIENT_REDIRECT_HOSTS must not repeat $h." ;; esac
   done
   # Every name served on 80/443, so every name on the certificate.
+  # shellcheck disable=SC2034 # used by the scripts that source lib.sh
   PUBLIC_HOSTS="$CLIENT_HOST $ADMIN_HOST $API_HOST${CLIENT_REDIRECT_HOSTS:+ $CLIENT_REDIRECT_HOSTS}"
 }
 

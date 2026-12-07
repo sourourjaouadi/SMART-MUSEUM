@@ -28,7 +28,7 @@ os_check() { # os_check VERSION_ID -> exit status of check_os on a fake os-relea
 VERSION_ID=%s
 PRETTY_NAME="Ubuntu %s"
 ' "$1" "$1" > "$f"
-  ( OS_RELEASE=$f; . "$(dirname "$SETUP")/lib.sh"; uname() { echo x86_64; }; check_os ) > /dev/null 2>&1
+  ( export OS_RELEASE=$f; . "$(dirname "$SETUP")/lib.sh"; uname() { echo x86_64; }; check_os ) > /dev/null 2>&1
   local s=$?; rm -f "$f"; return $s
 }
 os_check 26.04 && os_check 24.04 && pass_test "bootstrap: Ubuntu 26.04 and 24.04 accepted" || fail_test "Ubuntu 26.04/24.04 accepted"
