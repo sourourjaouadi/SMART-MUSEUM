@@ -297,7 +297,7 @@ All MCP tools are read-only: `listMyZones`, `getLatestMeasurements`, `getHistori
 
 **Production**
 
-- Client PWA: <https://client.smartmuseum-iot.me/>
+- Client PWA: <https://www.smartmuseum-iot.me/> (the old <https://client.smartmuseum-iot.me/> redirects there)
 - Admin PWA: <https://admin.smartmuseum-iot.me/>
 - API health: <https://api.smartmuseum-iot.me/api/health>
 
