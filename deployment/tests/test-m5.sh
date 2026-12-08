@@ -20,8 +20,19 @@ run() { set +e; OUT=$(bash "$@" 2>&1); STATUS=$?; set -e; }
 run "$BOOT" unsupported
 [ $STATUS -ne 0 ] && grep -q 'Usage:' <<< "$OUT" && pass_test "bootstrap: unsupported mode rejected" || fail_test "bootstrap mode"
 
-grep -q 'Ubuntu 24.04' "$SETUP" && grep -q 'uname -m' "$SETUP" &&
+grep -q 'check_os' "$SETUP" && grep -q 'uname -m' "$(dirname "$SETUP")/lib.sh" &&
   pass_test "bootstrap: Ubuntu and architecture guards present" || fail_test "bootstrap OS guards"
+os_check() { # os_check VERSION_ID -> exit status of check_os on a fake os-release
+  local f; f=$(mktemp)
+  printf 'ID=ubuntu
+VERSION_ID=%s
+PRETTY_NAME="Ubuntu %s"
+' "$1" "$1" > "$f"
+  ( export OS_RELEASE=$f; . "$(dirname "$SETUP")/lib.sh"; uname() { echo x86_64; }; check_os ) > /dev/null 2>&1
+  local s=$?; rm -f "$f"; return $s
+}
+os_check 26.04 && os_check 24.04 && pass_test "bootstrap: Ubuntu 26.04 and 24.04 accepted" || fail_test "Ubuntu 26.04/24.04 accepted"
+! os_check 22.04 && pass_test "bootstrap: Ubuntu 22.04 refused" || fail_test "Ubuntu 22.04 refused"
 grep -q 'apt-get install' "$SETUP" && grep -q 'docker-compose-v2' "$SETUP" &&
   pass_test "bootstrap: required packages declared" || fail_test "required packages"
 grep -q 'MONGO_DATA_DIR' "$SETUP" && grep -q 'ALLOW_ROOT_DISK_MONGO' "$SETUP" &&

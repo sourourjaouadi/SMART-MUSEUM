@@ -20,6 +20,28 @@ load_hosts() {
   if [ "$CLIENT_HOST" = "$ADMIN_HOST" ] || [ "$CLIENT_HOST" = "$API_HOST" ] || [ "$ADMIN_HOST" = "$API_HOST" ]; then
     die "The three host names must be different."
   fi
+  # Old Client names, redirected permanently to CLIENT_HOST (for example client.* -> www.*).
+  CLIENT_REDIRECT_HOSTS=${CLIENT_REDIRECT_HOSTS:-}
+  for h in $CLIENT_REDIRECT_HOSTS; do
+    [[ "$h" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || die "CLIENT_REDIRECT_HOSTS: $h must be a lowercase host name."
+    case " $CLIENT_HOST $ADMIN_HOST $API_HOST " in *" $h "*) die "CLIENT_REDIRECT_HOSTS must not repeat $h." ;; esac
+  done
+  # Every name served on 80/443, so every name on the certificate.
+  # shellcheck disable=SC2034 # used by the scripts that source lib.sh
+  PUBLIC_HOSTS="$CLIENT_HOST $ADMIN_HOST $API_HOST${CLIENT_REDIRECT_HOSTS:+ $CLIENT_REDIRECT_HOSTS}"
+}
+
+# Supported server: Ubuntu 24.04 or 26.04 LTS, x86_64.
+check_os() {
+  [ -r "${OS_RELEASE:-/etc/os-release}" ] || die "Cannot identify the operating system."
+  local ID VERSION_ID PRETTY_NAME
+  # shellcheck disable=SC1090
+  . "${OS_RELEASE:-/etc/os-release}"
+  [ "${ID:-}" = ubuntu ] && { [ "${VERSION_ID:-}" = 24.04 ] || [ "${VERSION_ID:-}" = 26.04 ]; }     || die "Ubuntu 24.04 or 26.04 is required (found ${PRETTY_NAME:-unknown})."
+  case "$(uname -m)" in
+    x86_64|amd64) ;;
+    *) die "x86_64/amd64 architecture is required (found $(uname -m))." ;;
+  esac
 }
 
 load_prod_env() {

@@ -1,6 +1,6 @@
 # Production server
 
-One Ubuntu 24.04 VM: WildFly (five WARs, and the public HTTPS edge itself: no reverse proxy) and
+One Ubuntu 26.04 VM (24.04 also supported): WildFly (five WARs, and the public HTTPS edge itself: no reverse proxy) and
 MongoDB. Only 22, 80 and 443 are public (plus 8883 if `ENABLE_MQTT=1`); WildFly owns 80 and 443.
 The health listener (8180), CORE/IAM (8443), management (9990) and MongoDB (27017) listen on
 loopback. Mosquitto and Node-RED: see [`mosquitto/README.md`](../../mosquitto/README.md).
@@ -36,9 +36,12 @@ WildFly. Any failure restores Nginx automatically. Manual return to Nginx:
 
 ## Status
 
-**Live since 2026-11-30** on AWS (instance `i-08082256c8d1f3948`, eu-north-1, Elastic IP
-13.50.54.130): https://client.smartmuseum-iot.me, https://admin.smartmuseum-iot.me and
-https://api.smartmuseum-iot.me/api. Verified on the real server: HTTPS issuance and renewal,
+**Live since 2026-11-30** on AWS, on Ubuntu 26.04 since 2026-12-08 (instance `i-08bfb406b871e0ba7`,
+eu-north-1, Elastic IP 13.50.54.130): https://www.smartmuseum-iot.me (the old
+https://client.smartmuseum-iot.me redirects there), https://admin.smartmuseum-iot.me and
+https://api.smartmuseum-iot.me/api. Migration and rollback plan:
+[`UBUNTU_26_04_MIGRATION.md`](../../DOCS/deployment/UBUNTU_26_04_MIGRATION.md); domains, CAA and HSTS:
+[`DOMAINES_TLS_CAA_HSTS.md`](../../DOCS/deployment/DOMAINES_TLS_CAA_HSTS.md). Verified on the real server: HTTPS issuance and renewal,
 runtime acceptance 42/42, deployment, rollback and redeployment, a reboot, daily backups and a
 restore test. Evidence: [`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`](../../DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md).
 
@@ -52,7 +55,7 @@ gateway and post to the public API).
 ## 0. Provision the VM on AWS (M4)
 
 `deployment/aws/m4-provision.sh` (AWS CLI v2) creates the single VM of the M1 architecture in
-`eu-north-1`: Ubuntu 24.04 `c7i-flex.large` (2 vCPU, 4 GiB; allowed on an AWS Free plan account,
+`eu-north-1`: Ubuntu 26.04 `c7i-flex.large` (2 vCPU, 4 GiB; allowed on an AWS Free plan account,
 unlike `t3.medium`), encrypted gp3 root (20 GiB) and **data** (20 GiB, kept on termination) volumes,
 a security group (22 from your IP only, 80, 443; 8883 only with `ENABLE_MQTT=1`), an imported key
 pair, an Elastic IP and, first of all, a monthly AWS Budget with e-mail alerts.
@@ -71,7 +74,7 @@ Credits are spent at on-demand rates: about 74 USD/month if the instance runs al
 
 ## M5 — Bootstrap and hardening
 
-M5 starts only after M4 has provisioned the Ubuntu 24.04 server. From the repository checkout:
+M5 starts only after M4 has provisioned the Ubuntu 26.04 server. From the repository checkout:
 
 ```bash
 sudo bash deployment/production/m5-bootstrap.sh preflight
@@ -81,7 +84,7 @@ sudo bash deployment/production/m5-bootstrap.sh apply
 sudo bash deployment/production/m5-readiness.sh
 ```
 
-`preflight` is fail-fast and read-only; it checks Ubuntu 24.04, x86_64 and required commands.
+`preflight` is fail-fast and read-only; it checks Ubuntu 26.04 or 24.04, x86_64 and required commands.
 `apply` runs the idempotent `setup-server.sh`, installs packages, creates the `smartmuseum` user,
 installs WildFly 42, configures the loopback listeners, enables UFW, creates swap and starts MongoDB
 before WildFly. Existing `prod.env`, `mongo.env` and deployed WildFly installations are preserved.
@@ -177,7 +180,7 @@ sudo bash deployment/production/m6-deploy.sh \
 
 ## 1. Server and names
 
-- VM with a public IP, Ubuntu 24.04 x86_64, 2 vCPU and 4 GB of RAM minimum, SSH key sign-in.
+- VM with a public IP, Ubuntu 26.04 (or 24.04) x86_64, 2 vCPU and 4 GB of RAM minimum, SSH key sign-in.
   Memory budget: WildFly about 1.6 GB (heap 1 GB + Metaspace 384 MB + threads), MongoDB 1.5 GB
   container limit (WiredTiger cache 1 GB), OS and Docker about 0.7 GB.
 - Two disks: the root disk (16 GB or more) and a **separate data volume for MongoDB** (20 GB or
@@ -216,7 +219,7 @@ printed. Do not copy them to Git, chat or Vite variables.
 
 ## 3. Build and deploy
 
-Versions: Ubuntu 24.04, Java 21 (`openjdk-21-jre-headless` on the server, a JDK 21 to build),
+Versions: Ubuntu 26.04 (24.04 supported), Java 21 (`openjdk-21-jre-headless` on the server, a JDK 21 to build),
 WildFly 42.0.0.Final (checked by SHA-1 in `setup-server.sh`), MongoDB 7.
 
 **Deployable releases come from CI.** GitHub Actions (`ci.yml`) runs `deployment/build-linux.sh`

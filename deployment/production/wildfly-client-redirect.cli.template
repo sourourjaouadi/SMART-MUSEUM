@@ -1,0 +1,11 @@
+# Rendered by configure-wildfly.sh only when CLIENT_REDIRECT_HOSTS is set (server.env), and inserted
+# before run-batch of wildfly-production.cli.template. Old Client names (for example
+# client.smartmuseum-iot.me) answer a permanent redirect (301) to https://@CLIENT_HOST@ with the same
+# path and query, on HTTP and HTTPS; they keep their ACME challenge location so the certificate that
+# covers them can renew, and send HSTS on HTTPS like the other hosts.
+/subsystem=undertow/configuration=filter/expression-filter=museum-client-redirect:add(expression="not path-prefix('/.well-known/acme-challenge') -> { set(attribute='%{o,Location}', value='https://@CLIENT_HOST@%U%q'); response-code(301) }")
+/subsystem=undertow/server=default-server/host=client-redirect-host:add(alias=[@CLIENT_REDIRECT_ALIASES@])
+/subsystem=undertow/server=default-server/host=client-redirect-host/location=\/.well-known\/acme-challenge:add(handler=museum-acme)
+/subsystem=undertow/server=default-server/host=client-redirect-host/filter-ref=museum-client-redirect:add(priority=10)
+/subsystem=undertow/server=default-server/host=client-redirect-host/filter-ref=museum-hsts:add(predicate="secure")
+/subsystem=undertow/server=default-server/host=client-redirect-host/filter-ref=museum-nosniff:add

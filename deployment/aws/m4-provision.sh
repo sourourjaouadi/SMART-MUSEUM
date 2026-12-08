@@ -19,7 +19,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 PHRASE="create smart-museum resources"
 FREE_PLAN_TYPES="t3.micro t3.small t4g.micro t4g.small c7i-flex.large m7i-flex.large"
-UBUNTU_AMI_PARAM=/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+UBUNTU_AMI_PARAM=/aws/service/canonical/ubuntu/server/26.04/stable/current/amd64/hvm/ebs-gp3/ami-id
 BUDGET_NAME=smart-museum-monthly
 
 command=${1:-plan}
@@ -89,7 +89,7 @@ expected_rules() { # port port protocol cidr, sorted
 plan() {
   say "SMART-MUSEUM M4 plan (no AWS call made)"
   say "  Region            $AWS_REGION"
-  say "  Instance          $INSTANCE_TYPE, Ubuntu 24.04 LTS amd64 (Canonical SSM parameter), IMDSv2 required"
+  say "  Instance          $INSTANCE_TYPE, Ubuntu 26.04 LTS amd64 (Canonical SSM parameter), IMDSv2 required"
   say "  Root volume       ${ROOT_GB} GiB gp3, encrypted, deleted with the instance"
   say "  Data volume       ${DATA_GB} GiB gp3, encrypted, KEPT on termination, same AZ, /dev/sdf -> /srv/smart-museum"
   say "  Public IPv4       1 Elastic IP (billed every hour while allocated, even if the instance is stopped)"
@@ -134,8 +134,8 @@ preflight() {
   arch=$(AWS ec2 describe-instance-types --instance-types "$INSTANCE_TYPE" --query 'InstanceTypes[0].ProcessorInfo.SupportedArchitectures')
   [[ "$arch" == *x86_64* ]] || die "$INSTANCE_TYPE is not x86_64 ($arch)."
   ami=$(AWS ssm get-parameter --name "$UBUNTU_AMI_PARAM" --query Parameter.Value)
-  [[ "$ami" =~ ^ami-[0-9a-f]+$ ]] || die "Ubuntu 24.04 AMI not found in $AWS_REGION."
-  say "OK   Ubuntu 24.04 AMI $ami"
+  [[ "$ami" =~ ^ami-[0-9a-f]+$ ]] || die "Ubuntu 26.04 AMI not found in $AWS_REGION."
+  say "OK   Ubuntu 26.04 AMI $ami"
   vpc=$(AWS ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId')
   none "$vpc" && die "No default VPC in $AWS_REGION."
   az_filter=("Name=vpc-id,Values=$vpc" "Name=default-for-az,Values=true")
@@ -252,7 +252,7 @@ verify() {
     out=$(ssh -i "${SSH_PRIVATE_KEY_FILE/#\~/$HOME}" -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
       "ubuntu@$ip" '. /etc/os-release; echo "$VERSION_ID $(uname -m) $(nproc) $(awk "/MemTotal/ {print int(\$2/1024)}" /proc/meminfo)"' 2>&1) || true
     read -r os arch cpus mem <<< "$out"
-    [ "${os:-}" = 24.04 ] && [ "${arch:-}" = x86_64 ] && ok "SSH as ubuntu@$ip: Ubuntu $os $arch, $cpus vCPU, ${mem} MiB" \
+    [ "${os:-}" = 26.04 ] && [ "${arch:-}" = x86_64 ] && ok "SSH as ubuntu@$ip: Ubuntu $os $arch, $cpus vCPU, ${mem} MiB" \
       || ko "SSH check failed: $out"
   else
     say "SKIP SSH check (set SSH_PRIVATE_KEY_FILE in the config to run it)"
