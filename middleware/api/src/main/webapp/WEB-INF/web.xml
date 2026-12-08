@@ -3,6 +3,14 @@
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_1.xsd"
          version="6.1">
+  <!-- LangChain4j brings Jackson annotations into this WAR, so WildFly would set
+       resteasy.preferJacksonOverJsonB=true; Jackson's RESTEasy provider is excluded in
+       jboss-deployment-structure.xml, which would leave no JSON writer at all. The JAX-RS resources
+       of the API use JSON-B (Yasson), as before. -->
+  <context-param>
+    <param-name>resteasy.preferJacksonOverJsonB</param-name>
+    <param-value>false</param-value>
+  </context-param>
   <security-constraint>
     <web-resource-collection>
       <web-resource-name>Require HTTPS</web-resource-name>
