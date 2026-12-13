@@ -54,6 +54,29 @@ class SensorConfig:
 
 
 @dataclass(frozen=True)
+class ActuatorConfig:
+    """Unité de climatisation SIMULÉE pilotée par MQTT (cmd/ack), dans la zone du capteur simulé."""
+
+    device_id: str = "sim-hvac-02"
+    rate_per_reading: float = 0.3
+    humidity_per_degree: float = 1.5
+    username: Optional[str] = None  # MQTT_ACTUATOR_USERNAME, jamais lu dans le fichier
+    password: Optional[str] = None  # MQTT_ACTUATOR_PASSWORD, jamais lu dans le fichier
+
+
+@dataclass(frozen=True)
+class SimulationConfig:
+    """Scénario de démonstration : off (défaut) ou heatwave (la salle monte vers heatwave_peak °C)."""
+
+    scenario: str = "off"
+    heatwave_peak: float = 27.0
+    heatwave_step: float = 0.2
+
+
+SCENARIOS = ("off", "heatwave")
+
+
+@dataclass(frozen=True)
 class Config:
     gateway_id: str
     zone_id: str
@@ -61,6 +84,8 @@ class Config:
     sensor: SensorConfig
     mqtt: MqttConfig
     log_level: str = "INFO"
+    actuator: Optional[ActuatorConfig] = None
+    simulation: SimulationConfig = field(default_factory=SimulationConfig)
 
     @property
     def is_simulated(self) -> bool:
@@ -155,6 +180,8 @@ def build_config(raw: Mapping[str, Any], env: Mapping[str, str]) -> Config:
             "'fake' ou 'simulated'."
         )
 
+    actuator, simulation = _simulation(raw, env, simulated_type, zone_id)
+
     return Config(
         gateway_id=gateway_id,
         zone_id=zone_id,
@@ -172,7 +199,53 @@ def build_config(raw: Mapping[str, Any], env: Mapping[str, str]) -> Config:
             announce_td=announce_td,
         ),
         log_level=str(env.get("LOG_LEVEL", lg.get("level", "INFO"))).upper(),
+        actuator=actuator,
+        simulation=simulation,
     )
+
+
+def _number(name: str, value: Any, low: float, high: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{name} doit être un nombre.") from exc
+    if not (low <= number <= high):
+        raise ConfigError(f"{name} doit être entre {low:g} et {high:g}.")
+    return number
+
+
+def _simulation(raw: Mapping[str, Any], env: Mapping[str, str], simulated_type: bool, zone_id: str):
+    """Sections facultatives « actuator » et « simulation » : réservées à un capteur simulé."""
+    ac = raw.get("actuator")
+    sm = dict(raw.get("simulation") or {})
+    scenario = str(env.get("SIMULATION_SCENARIO", sm.get("scenario", "off")))
+    if scenario not in SCENARIOS:
+        raise ConfigError(f"simulation.scenario invalide ({scenario!r}) : {', '.join(SCENARIOS)}.")
+    simulation = SimulationConfig(
+        scenario=scenario,
+        heatwave_peak=_number("simulation.heatwave_peak", sm.get("heatwave_peak", 27.0), 18.0, 40.0),
+        heatwave_step=_number("simulation.heatwave_step", sm.get("heatwave_step", 0.2), 0.01, 2.0),
+    )
+    if scenario != "off" and not simulated_type:
+        raise ConfigError("simulation.scenario est réservé à un capteur simulé.")
+    if not ac:
+        return None, simulation
+    ac = dict(ac)
+    if not _bool("actuator.enabled", ac.get("enabled", True)):
+        return None, simulation
+    if not simulated_type:
+        raise ConfigError("L'actionneur simulé est réservé à une passerelle simulée (capteur 'simulated').")
+    device_id = _check_id("actuator.device_id", ac.get("device_id", "sim-hvac-02"))
+    if not device_id.startswith("sim-"):
+        raise ConfigError("actuator.device_id doit commencer par 'sim-' : seuls des actionneurs simulés sont pilotés.")
+    actuator = ActuatorConfig(
+        device_id=device_id,
+        rate_per_reading=_number("actuator.rate_per_reading", ac.get("rate_per_reading", 0.3), 0.01, 2.0),
+        humidity_per_degree=_number("actuator.humidity_per_degree", ac.get("humidity_per_degree", 1.5), 0.0, 10.0),
+        username=env.get("MQTT_ACTUATOR_USERNAME") or None,
+        password=env.get("MQTT_ACTUATOR_PASSWORD") or None,
+    )
+    return actuator, simulation
 
 
 def load_config(path: Optional[str], env: Optional[Mapping[str, str]] = None) -> Config:

@@ -160,4 +160,37 @@ public final class ThingDescriptionValidator {
         }
         return out;
     }
+
+    /**
+     * Actions declarees dans la TD avec la contrainte de leur entree (type, bornes, enum).
+     * Une action sans entree a un inputType null. Les entrees mal formees donnent une action
+     * sans contrainte exploitable (inputType inconnu) : accepts() refuse alors toute valeur.
+     */
+    public static Map<String, ActionSpec> declaredActions(Map<String, Object> td) {
+        Map<String, ActionSpec> out = new java.util.LinkedHashMap<>();
+        if (td == null || !(td.get("actions") instanceof Map<?, ?> actions)) return out;
+        for (Map.Entry<?, ?> e : actions.entrySet()) {
+            String name = String.valueOf(e.getKey());
+            if (!(e.getValue() instanceof Map<?, ?> action)) continue;
+            Object input = action.get("input");
+            if (input == null) {
+                out.put(name, new ActionSpec(name, null, null, null, List.of(), null));
+                continue;
+            }
+            if (!(input instanceof Map<?, ?> in)) {
+                out.put(name, new ActionSpec(name, "invalid", null, null, List.of(), null));
+                continue;
+            }
+            String type = in.get("type") instanceof String t ? t : "invalid";
+            List<String> values = new ArrayList<>();
+            if (in.get("enum") instanceof List<?> l) l.forEach(v -> { if (v instanceof String s) values.add(s); });
+            out.put(name, new ActionSpec(name, type, number(in.get("minimum")), number(in.get("maximum")),
+                    values, in.get("unit") instanceof String u ? u : null));
+        }
+        return out;
+    }
+
+    private static Double number(Object o) {
+        return o instanceof Number n && Double.isFinite(n.doubleValue()) ? n.doubleValue() : null;
+    }
 }

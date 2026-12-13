@@ -43,16 +43,40 @@ def run(cfg: Config, *, once: bool = False, no_mqtt: bool = False) -> int:
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
 
+    hvac = None
+    environment = None
+    if cfg.actuator is not None or cfg.simulation.scenario != "off":
+        from .actuator import ClimateEnvironment, SimulatedHvac
+
+        if cfg.actuator is not None:
+            hvac = SimulatedHvac(cfg.actuator.device_id)
+        environment = ClimateEnvironment(
+            hvac=hvac,
+            scenario=cfg.simulation.scenario,
+            heatwave_peak=cfg.simulation.heatwave_peak,
+            heatwave_step=cfg.simulation.heatwave_step,
+            rate_per_reading=cfg.actuator.rate_per_reading if cfg.actuator else 0.3,
+            humidity_per_degree=cfg.actuator.humidity_per_degree if cfg.actuator else 1.5,
+        )
+        log.info("[SIMULATED] scénario=%s actionneur=%s", cfg.simulation.scenario,
+                 cfg.actuator.device_id if cfg.actuator else "aucun")
+
     try:
-        sensor = open_sensor(cfg)
+        sensor = open_sensor(cfg, environment) if environment is not None else open_sensor(cfg)
     except SensorError as exc:
         log.error("%s", exc)
         return 3
 
     publisher: Optional[Publisher] = None
+    actuator_client = None
     if not no_mqtt:
         publisher = Publisher(cfg)
         publisher.start()
+        if hvac is not None:
+            from .actuator import ActuatorClient
+
+            actuator_client = ActuatorClient(cfg, hvac)
+            actuator_client.start()
 
     log.info(
         "agent démarré : capteur=%s device=%s zone=%s gateway=%s intervalle=%ss",
@@ -87,6 +111,8 @@ def run(cfg: Config, *, once: bool = False, no_mqtt: bool = False) -> int:
                 break
             stop.wait(cfg.sensor.interval_seconds)
     finally:
+        if actuator_client is not None:
+            actuator_client.stop()
         if publisher is not None:
             publisher.stop()
         sensor.close()

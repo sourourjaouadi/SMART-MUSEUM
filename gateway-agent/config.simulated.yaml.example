@@ -22,3 +22,18 @@ mqtt:
 
 logging:
   level: INFO
+
+# --- HITL (facultatif) : climatisation SIMULÉE pilotée par commandes MQTT -----------------
+# Seconde connexion MQTT avec le compte de l'actionneur : MQTT_ACTUATOR_USERNAME et
+# MQTT_ACTUATOR_PASSWORD (variables d'environnement, jamais dans ce fichier).
+# Commandes : museum/v1/salle-02/sim-hvac-02/cmd ; acquittements : .../ack.
+# actuator:
+#   device_id: sim-hvac-02
+#   rate_per_reading: 0.3       # °C par lecture vers la consigne (simulation accélérée)
+#   humidity_per_degree: 1.5    # % d'humidité relative gagnés par °C refroidi
+#
+# Scénario de démonstration : la salle monte vers 27 °C (ou SIMULATION_SCENARIO=heatwave).
+# simulation:
+#   scenario: off               # off | heatwave
+#   heatwave_peak: 27.0
+#   heatwave_step: 0.2
