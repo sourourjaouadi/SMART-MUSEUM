@@ -40,6 +40,7 @@ public final class RuntimeConfiguration {
         URI broker = URI.create(mqtt);
         if (broker.getHost() == null || !("mqtt".equals(broker.getScheme()) || "mqtts".equals(broker.getScheme())))
             throw new IllegalStateException("MQTT_BROKER_URI must be an mqtt:// or mqtts:// URI");
+        tn.supcom.museum.core.climate.ClimateMonitor.parseCriticalFactor(env.get("CLIMATE_CRITICAL_FACTOR"));
     }
 
     /**

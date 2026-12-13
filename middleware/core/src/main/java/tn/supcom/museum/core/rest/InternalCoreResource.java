@@ -7,6 +7,9 @@ import jakarta.json.bind.JsonbBuilder;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tn.supcom.museum.core.climate.AlertService;
+import tn.supcom.museum.core.climate.ClimateMonitor;
+import tn.supcom.museum.core.climate.ThresholdService;
 import tn.supcom.museum.core.data.DeviceData;
 import tn.supcom.museum.core.error.ApiException;
 import tn.supcom.museum.core.geo.LocationService;
@@ -34,6 +37,9 @@ public class InternalCoreResource {
     @Inject ValidationChain validation;
     @Inject DeviceData deviceData;
     @Inject LocationService locations;
+    @Inject ClimateMonitor climate;
+    @Inject ThresholdService thresholds;
+    @Inject AlertService alerts;
 
     @GET @Path("/health")
     public Map<String, String> health() {
@@ -72,7 +78,19 @@ public class InternalCoreResource {
     }
     @POST @Path("/ingest") public IngestResult ingest(Measurement measurement) {
         ValidationHandler.Outcome result = validation.process(measurement);
+        if (result == ValidationHandler.Outcome.ACCEPTED) climate.onAccepted(measurement); // ne leve jamais
         return new IngestResult(result == ValidationHandler.Outcome.DUPLICATE ? "duplicate" : "accepted");
+    }
+    @GET @Path("/zones/{id}/thresholds") public ZoneThresholds thresholds(@PathParam("id") String id) { return thresholds.get(id); }
+    @PUT @Path("/zones/{id}/thresholds") public ZoneThresholds saveThresholds(@PathParam("id") String id, ZoneThresholds body) {
+        return thresholds.put(id, body);
+    }
+    @GET @Path("/alerts") public List<Alert> alerts(@QueryParam("zoneId") String zoneId, @QueryParam("state") String state) {
+        return alerts.list(zoneId, state);
+    }
+    @GET @Path("/alerts/{id}") public Alert alert(@PathParam("id") String id) { return alerts.get(id); }
+    @POST @Path("/alerts/{id}/acknowledge") public Alert acknowledge(@PathParam("id") String id, AlertAcknowledgement body) {
+        return alerts.acknowledge(id, body == null ? null : body.by);
     }
     private static Instant instant(String value) { return value == null || value.isBlank() ? null : Instant.parse(value); }
 }

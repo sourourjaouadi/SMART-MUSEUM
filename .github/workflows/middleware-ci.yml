@@ -65,3 +65,43 @@ jobs:
             middleware/api/target/smart-museum.war
           if-no-files-found: error
           retention-days: 7
+
+  # Atomic MongoDB stores (alerts, then HITL proposals and commands) against a real MongoDB 7,
+  # through the same DEV sandbox address the integration tests require (localhost:27018).
+  mongo-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27018:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      JNOSQL_MONGODB_HOST: localhost:27018
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: MongoDB integration tests (CORE stores)
+        run: >-
+          mvn -B -f middleware/pom.xml -pl core -am test
+          -Dmongo.integration=true -Dtest='Mongo*IntegrationTest' -Dsurefire.failIfNoSpecifiedTests=false
+
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: middleware-mongo-integration-reports-${{ github.sha }}
+          path: middleware/core/target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7

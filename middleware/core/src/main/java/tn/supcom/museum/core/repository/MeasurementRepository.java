@@ -72,6 +72,14 @@ public class MeasurementRepository {
         return out;
     }
 
+    /** Les "limit" mesures les plus recentes d'une propriete dans une zone sur [from, to], la plus recente d'abord. */
+    public List<Measurement> findRecentInZone(String zoneId, String property, Instant from, Instant to, int limit) {
+        try (Stream<MeasurementEntity> s = data.findByZoneIdAndPropertyAndObservedAtBetweenOrderByObservedAtDesc(
+                zoneId, property, Date.from(from), Date.from(to))) {
+            return s.limit(limit).map(MeasurementRepository::toModel).toList();
+        }
+    }
+
     private static MeasurementEntity toEntity(Measurement m) {
         MeasurementEntity e = new MeasurementEntity();
         e.measurementId = m.measurementId;

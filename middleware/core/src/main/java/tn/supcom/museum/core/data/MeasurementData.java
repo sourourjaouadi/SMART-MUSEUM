@@ -25,4 +25,8 @@ public interface MeasurementData extends BasicRepository<MeasurementEntity, Stri
     /** Mesures d'un couple (appareil, propriete) dans une zone, la plus recente d'abord. */
     Stream<MeasurementEntity> findByZoneIdAndDeviceIdAndPropertyOrderByObservedAtDesc(
             String zoneId, String deviceId, String property);
+
+    /** Mesures d'une propriete dans une zone (tous appareils) sur [from, to], la plus recente d'abord. */
+    Stream<MeasurementEntity> findByZoneIdAndPropertyAndObservedAtBetweenOrderByObservedAtDesc(
+            String zoneId, String property, Date from, Date to);
 }

@@ -22,6 +22,12 @@ public class RangeHandler extends ValidationHandler {
             "pressure", new double[]{300, 1100},
             "illuminance", new double[]{0, 100000});
 
+    /** Plage physique acceptee pour une propriete ({min, max}), ou null si la propriete est inconnue. */
+    public static double[] limits(String property) {
+        double[] r = LIMITS.get(property);
+        return r == null ? null : r.clone();
+    }
+
     @Override
     public Outcome handle(Measurement m) {
         double[] r = LIMITS.get(m.property);
