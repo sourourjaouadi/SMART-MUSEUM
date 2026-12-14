@@ -192,3 +192,73 @@ test('demo mode answers without network, with both sections', async () => {
   await assert.rejects(askAssistant(' ', { mode: 'mock' }), TypeError);
   await assert.rejects(askAssistant('ok', { mode: 'other' }), TypeError);
 });
+
+test('askAssistant keeps a valid runId and drops an invalid one', async () => {
+  const valid = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async () => jsonResponse({ ...reply, runId: '3f1c2a9e-0000-4000-8000-000000000001' }),
+  });
+  assert.equal((await valid.askAssistant('Question', null)).runId, '3f1c2a9e-0000-4000-8000-000000000001');
+  const invalid = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async () => jsonResponse({ ...reply, runId: '<script>' }),
+  });
+  assert.equal('runId' in (await invalid.askAssistant('Question', null)), false);
+});
+
+test('sendAssistantFeedback posts only runId, rating and an optional reason', async () => {
+  saveSession({
+    accessToken: 'jwt-fb',
+    tokenType: 'Bearer',
+    expiresIn: 900,
+    user: { userId: 'u', name: 'Client', email: 'client@example.org', role: 'CLIENT', status: 'active', zoneIds: ['salle-01'] },
+  });
+  const requests = [];
+  const client = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async (url, init) => {
+      requests.push({ url, init });
+      const body = JSON.parse(init.body);
+      return jsonResponse({ runId: body.runId, rating: body.rating, updatedAt: '2026-12-14T10:00:00Z' });
+    },
+  });
+  const receipt = await client.sendAssistantFeedback('run-1', 'down', '  pas assez précis  ');
+  assert.equal(receipt.rating, 'down');
+  assert.equal(requests[0].url, 'https://api.example.org/api/ai/feedback');
+  assert.equal(requests[0].init.method, 'POST');
+  assert.equal(requests[0].init.headers.Authorization, 'Bearer jwt-fb');
+  assert.deepEqual(JSON.parse(requests[0].init.body), { runId: 'run-1', rating: 'down', reason: 'pas assez précis' });
+  await client.sendAssistantFeedback('run-1', 'up');
+  assert.deepEqual(JSON.parse(requests[1].init.body), { runId: 'run-1', rating: 'up' });
+  await assert.rejects(client.sendAssistantFeedback('bad id', 'up'), TypeError);
+  await assert.rejects(client.sendAssistantFeedback('run-1', 'meh'), TypeError);
+  await assert.rejects(client.sendAssistantFeedback('run-1', 'up', 'x'.repeat(501)), TypeError);
+  clearSession();
+});
+
+test('sendAssistantFeedback rejects a receipt for another run', async () => {
+  const client = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async () => jsonResponse({ runId: 'other', rating: 'up', updatedAt: 'now' }),
+  });
+  await assert.rejects(client.sendAssistantFeedback('run-1', 'up'), (error) => error.code === 'INVALID_RESPONSE');
+});
+
+test('getAlerts queries the zone and validates the alert list', async () => {
+  const urls = [];
+  const alert = { alertId: 'a1', zoneId: 'salle-01', property: 'humidity', severity: 'WARNING', state: 'OPEN',
+    message: 'Humidité haute', lastValue: 61.5 };
+  const client = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async (url) => { urls.push(url); return jsonResponse([alert]); },
+  });
+  assert.deepEqual(await client.getAlerts({ zoneId: 'salle-01', state: 'OPEN' }), [alert]);
+  assert.equal(urls[0], 'https://api.example.org/api/alerts?zoneId=salle-01&state=OPEN');
+  await assert.rejects(client.getAlerts({ state: 'CLOSED' }), TypeError);
+  await assert.rejects(client.getAlerts({ zoneId: '../x' }), TypeError);
+  const broken = createApiClient({
+    baseUrl: 'https://api.example.org/api',
+    fetchImpl: async () => jsonResponse([{ ...alert, severity: 'LOW' }]),
+  });
+  await assert.rejects(broken.getAlerts(), (error) => error.code === 'INVALID_RESPONSE');
+});

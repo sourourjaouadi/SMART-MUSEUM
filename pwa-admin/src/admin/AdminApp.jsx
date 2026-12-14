@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createMockDataSource } from './services/adminDataSource.js';
 import ThingDescription from './ThingDescription.jsx';
+import ActionsPage from './ActionsPage.jsx';
+import AiOpsPage from './AiOpsPage.jsx';
+import AlertsPage from './AlertsPage.jsx';
+import ThresholdsPage from './ThresholdsPage.jsx';
 import './admin.css';
 
 // Mock data exists only in mock builds (Vite inlines VITE_DATA_MODE).
@@ -11,12 +15,13 @@ const NAV = [
   ['devices', 'Device inventory'],
   ['approvals', 'Pending approvals'],
   ['zones', 'Zones'],
+  ['alerts', 'Alerts'],
+  ['actions', 'Actions (HITL)'],
   ['thresholds', 'Thresholds'],
+  ['aiops', 'AI Ops'],
   ['users', 'Users'],
 ];
 const TITLES = Object.fromEntries(NAV);
-// No thresholds endpoint exists, so the page is not offered with live data.
-const API_NAV = NAV.filter(([id]) => id !== 'thresholds');
 const STATUS_FILTERS = ['active', 'pending', 'offline', 'maintenance', 'rejected'];
 // Device statuses defined by the middleware contract (no mock-only "maintenance").
 const API_STATUS_FILTERS = ['active', 'pending', 'offline', 'rejected'];
@@ -184,6 +189,7 @@ export default function AdminApp({ dataSource = defaultDataSource, session = nul
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
   const [editZoneId, setEditZoneId] = useState(null);
+  const [pendingProposals, setPendingProposals] = useState(null);
 
   const isDemo = dataSource.mode === 'mock';
   const loadFailure = isDemo ? 'Admin demo data could not be loaded.' : 'Admin data could not be loaded from the API.';
@@ -218,6 +224,18 @@ export default function AdminApp({ dataSource = defaultDataSource, session = nul
       });
     return () => { mounted = false; };
   }, [dataSource]);
+
+  // Badge of the Actions (HITL) entry: PENDING proposals waiting for an ADMIN decision.
+  const refreshPendingProposals = useCallback(() => {
+    if (!dataSource.climate) return;
+    dataSource.climate.getProposals({ state: 'PENDING' })
+      .then((items) => setPendingProposals(items.length))
+      .catch(() => setPendingProposals(null));
+  }, [dataSource]);
+
+  useEffect(() => {
+    if (state === 'ready') refreshPendingProposals();
+  }, [state, refreshPendingProposals]);
 
   useEffect(() => {
     const sync = () => setPage(window.location.hash.slice(1) || 'dashboard');
@@ -482,8 +500,17 @@ export default function AdminApp({ dataSource = defaultDataSource, session = nul
         {actionError && <p className="admin-inline-error" role="alert">{actionError}</p>}
       </section>;
     }
-    if (page === 'thresholds' && isDemo) {
-      return <section className="admin-panel"><div className="admin-panel__heading"><div><p className="admin-eyebrow">Conservation limits</p><h2>Threshold management</h2></div><NotConnected /></div><p className="admin-copy">These illustrative limits are read-only and are not connected to alerts or measurement evaluation. The middleware has no thresholds endpoint yet.</p><AdminTable columns={thresholdColumns} rows={data.thresholds} caption="Illustrative environmental thresholds" empty="No thresholds configured" emptyHint="No threshold records are present in the mock data." /></section>;
+    if (dataSource.climate && page === 'thresholds') {
+      return <ThresholdsPage climate={dataSource.climate} zones={zones} isDemo={isDemo} />;
+    }
+    if (dataSource.climate && page === 'alerts') {
+      return <AlertsPage climate={dataSource.climate} zones={zones} isDemo={isDemo} />;
+    }
+    if (dataSource.climate && page === 'actions') {
+      return <ActionsPage climate={dataSource.climate} zones={zones} isDemo={isDemo} onPendingChange={refreshPendingProposals} />;
+    }
+    if (dataSource.climate && page === 'aiops') {
+      return <AiOpsPage climate={dataSource.climate} isDemo={isDemo} />;
     }
     if (page === 'users') {
       return <>
@@ -512,7 +539,7 @@ export default function AdminApp({ dataSource = defaultDataSource, session = nul
   return <div className="admin-shell">
     <aside className="admin-sidebar">
       <a className="admin-brand" href="#dashboard"><img src="/icons/museum-mark.svg" alt="" /><span><strong>Smart Museum</strong><small>Administration</small></span></a>
-      <nav aria-label="Admin navigation">{(isDemo ? NAV : API_NAV).map(([id, label], index) => <a className={page === id ? 'is-active' : ''} aria-current={page === id ? 'page' : undefined} href={`#${id}`} key={id}><span>{String(index + 1).padStart(2, '0')}</span>{label}</a>)}</nav>
+      <nav aria-label="Admin navigation">{NAV.map(([id, label], index) => <a className={page === id ? 'is-active' : ''} aria-current={page === id ? 'page' : undefined} href={`#${id}`} key={id}><span>{String(index + 1).padStart(2, '0')}</span>{label}{id === 'actions' && pendingProposals > 0 && <em className="admin-nav-badge" aria-label={`${pendingProposals} pending`}>{pendingProposals}</em>}</a>)}</nav>
       <div className="admin-sidebar__foot"><span className="admin-demo-dot" /> {isDemo ? 'Mock workspace only' : 'Connected to the middleware API'}</div>
     </aside>
     <main className="admin-main">
@@ -522,8 +549,8 @@ export default function AdminApp({ dataSource = defaultDataSource, session = nul
       </div></header>
       <div className="admin-content">
         {isDemo
-          ? <div className="admin-banner" role="note"><span aria-hidden="true">i</span><div><strong>Simulated admin workspace</strong><p>All records and actions are mock data. Approval decisions change this page’s session state only; nothing is sent to a backend.</p></div></div>
-          : <div className="admin-banner admin-banner--live" role="note"><span aria-hidden="true">i</span><div><strong>Live admin workspace</strong><p>Devices, approvals, zones and locations are read from and saved to the middleware API. Threshold management and the user list are not available yet.</p></div></div>}
+          ? <div className="admin-banner" role="note"><span aria-hidden="true">i</span><div><strong>Simulated admin workspace</strong><p>All records and actions are mock data. Approval decisions, alerts, climate actions and thresholds change this page’s session state only; nothing is sent to a backend.</p></div></div>
+          : <div className="admin-banner admin-banner--live" role="note"><span aria-hidden="true">i</span><div><strong>Live admin workspace</strong><p>Devices, approvals, zones, locations, alerts, climate actions, thresholds and AI metrics are read from and saved to the middleware API. Every climate action needs an explicit ADMIN approval. The user list is not available yet.</p></div></div>}
         {notice && <div className="admin-notice" role="status">{notice}<button type="button" aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}
         {renderContent()}
         <footer className="admin-footer">Smart Museum · Admin <span>{isDemo ? 'Mock data only' : 'Live API data'}</span></footer>
@@ -553,5 +580,4 @@ const apiInventoryColumns = inventoryColumns.filter(([key]) => key !== 'connecti
 const zoneColumns = [['zoneId', 'Zone ID'], ['name', 'Name'], ['floor', 'Floor'], ['coordinates', 'Coordinates (WGS84)'], ['devices', 'Devices'], ['status', 'Status']];
 // API zones have no floor label or status: the floor number is part of the coordinates.
 const apiZoneColumns = [['zoneId', 'Zone ID'], ['name', 'Name'], ['coordinates', 'Coordinates (WGS84)'], ['devices', 'Devices']];
-const thresholdColumns = [['label', 'Measurement'], ['property', 'Property'], ['min', 'Minimum'], ['max', 'Maximum'], ['unit', 'Unit']];
 const userColumns = [['name', 'Name'], ['email', 'Email'], ['accessRole', 'Application role'], ['jobTitle', 'Job title'], ['status', 'Entry status']];

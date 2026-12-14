@@ -5,8 +5,10 @@ import {
   getDevices as getApiDevices,
   getLatestMeasurements as getApiLatestMeasurements,
   getMeasurements as getApiMeasurements,
+  getAlerts as getApiAlerts,
   getZones as getApiZones,
   listAssistantConversations as listApiAssistantConversations,
+  sendAssistantFeedback as sendApiAssistantFeedback,
 } from './api.js';
 import { MOCK_DATA as DEMO_DATA } from './mockData.js';
 
@@ -162,6 +164,7 @@ export const MOCK_ASSISTANT_ANSWER = Object.freeze({
   toolsUsed: ['listMyZones', 'getLatestMeasurements', 'searchApprovedGuidance'],
   sources: ['Guide température et humidité relative'],
   mode: 'mock',
+  runId: 'demo-run',
 });
 
 /** Asks the conservation assistant: fixed answer in demo mode, POST /api/ai/chat in API mode. */
@@ -206,4 +209,49 @@ export async function deleteAssistantConversation(
     throw new TypeError('Saved conversations are available only in live API mode.');
   }
   return deleteApiAssistantConversation(conversationId, { signal });
+}
+
+/** Demo alerts (same shape as GET /api/alerts); empty in api builds, like the other demo records. */
+const MOCK_ALERTS = import.meta.env?.VITE_DATA_MODE === 'api' ? [] : [
+  {
+    alertId: 'demo-alert-1',
+    zoneId: 'salle-01',
+    property: 'humidity',
+    rule: 'OUT_OF_RANGE',
+    severity: 'WARNING',
+    state: 'OPEN',
+    message: 'Humidité relative au-dessus du seuil (données de démonstration).',
+    openedAt: '2026-11-01T08:30:00Z',
+    lastValue: 61.5,
+    unit: '%',
+  },
+];
+
+/** Alerts of a zone: demo records in mock mode, GET /api/alerts in API mode. */
+export async function getAlerts(zoneId, { mode = DEFAULT_DATA_MODE, state, signal } = {}) {
+  if (mode === DATA_MODES.MOCK) {
+    return MOCK_ALERTS.filter((alert) =>
+      (!zoneId || alert.zoneId === zoneId) && (!state || alert.state === state))
+      .map((alert) => ({ ...alert }));
+  }
+  if (mode !== DATA_MODES.API) {
+    throw new TypeError(`Unsupported data mode: ${mode}`);
+  }
+  return getApiAlerts({ zoneId, state, signal });
+}
+
+/** Feedback on one assistant answer: acknowledged locally in demo mode, POST /api/ai/feedback in API mode. */
+export async function sendAssistantFeedback(
+  runId, rating, { mode = DEFAULT_DATA_MODE, reason, signal } = {},
+) {
+  if (rating !== 'up' && rating !== 'down') {
+    throw new TypeError('rating must be "up" or "down".');
+  }
+  if (mode === DATA_MODES.MOCK) {
+    return { runId, rating, updatedAt: new Date().toISOString() };
+  }
+  if (mode !== DATA_MODES.API) {
+    throw new TypeError(`Unsupported data mode: ${mode}`);
+  }
+  return sendApiAssistantFeedback(runId, rating, reason, { signal });
 }

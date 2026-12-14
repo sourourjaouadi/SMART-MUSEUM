@@ -473,7 +473,67 @@ export function createApiClient({
         idempotencyKey: options.idempotencyKey,
       }));
     },
+
+    /** Thumbs up/down on one assistant answer (POST /api/ai/feedback); only the run id is sent, never the text. */
+    async sendAssistantFeedback(runId, rating, reason, options = {}) {
+      if (typeof runId !== 'string' || !RUN_ID_PATTERN.test(runId)) {
+        throw new TypeError('runId must be a valid run identifier.');
+      }
+      if (!FEEDBACK_RATINGS.has(rating)) {
+        throw new TypeError('rating must be "up" or "down".');
+      }
+      const body = { runId, rating };
+      if (typeof reason === 'string' && reason.trim()) {
+        if (reason.trim().length > 500) throw new TypeError('reason must contain at most 500 characters.');
+        body.reason = reason.trim();
+      }
+      const receipt = await requestJson('/api/ai/feedback', { ...options, method: 'POST', body });
+      if (!receipt || receipt.runId !== runId || !FEEDBACK_RATINGS.has(receipt.rating)) {
+        throw new ApiError('POST /api/ai/feedback returned an invalid response.', { code: 'INVALID_RESPONSE' });
+      }
+      return receipt;
+    },
+
+    /** Alerts of the zones the user may see (GET /api/alerts), most recent first. */
+    async getAlerts({ zoneId, state, signal } = {}) {
+      const query = new URLSearchParams();
+      if (zoneId) {
+        if (typeof zoneId !== 'string' || !ALERT_ZONE_PATTERN.test(zoneId)) {
+          throw new TypeError('zoneId must be a valid zone identifier.');
+        }
+        query.set('zoneId', zoneId);
+      }
+      if (state) {
+        if (!ALERT_STATES.has(state)) throw new TypeError('state must be OPEN, ACKNOWLEDGED or RESOLVED.');
+        query.set('state', state);
+      }
+      const queryString = query.toString();
+      const endpoint = `/api/alerts${queryString ? `?${queryString}` : ''}`;
+      return validateAlerts(await getJson(endpoint, { signal }), endpoint);
+    },
   };
+}
+
+const RUN_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+const FEEDBACK_RATINGS = new Set(['up', 'down']);
+const ALERT_ZONE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const ALERT_STATES = new Set(['OPEN', 'ACKNOWLEDGED', 'RESOLVED']);
+const ALERT_SEVERITIES = new Set(['WARNING', 'CRITICAL']);
+
+function validateAlerts(payload, endpoint) {
+  const valid = Array.isArray(payload) && payload.every((alert) =>
+    alert && typeof alert === 'object' && !Array.isArray(alert) &&
+    typeof alert.alertId === 'string' &&
+    typeof alert.zoneId === 'string' &&
+    typeof alert.property === 'string' &&
+    ALERT_SEVERITIES.has(alert.severity) &&
+    ALERT_STATES.has(alert.state) &&
+    (alert.message === undefined || alert.message === null || typeof alert.message === 'string') &&
+    (alert.lastValue === undefined || alert.lastValue === null || Number.isFinite(alert.lastValue)));
+  if (!valid) {
+    throw new ApiError(`GET ${endpoint} returned an invalid alert list.`, { code: 'INVALID_RESPONSE' });
+  }
+  return payload;
 }
 
 const ASSISTANT_MODES = new Set(['ollama', 'openai', 'gemini', 'mock']);
@@ -507,7 +567,11 @@ function validateAssistantResponse(payload) {
       code: 'INVALID_RESPONSE',
     });
   }
-  return { ...payload, sourceReferences };
+  // runId (LLMOps trace) is optional: an invalid value is dropped so feedback is simply not offered.
+  const { runId, ...rest } = payload;
+  return typeof runId === 'string' && RUN_ID_PATTERN.test(runId)
+    ? { ...rest, sourceReferences, runId }
+    : { ...rest, sourceReferences };
 }
 
 function validateConversationSummary(conversation, index) {
@@ -600,3 +664,5 @@ export const getAssistantConversation = (...args) =>
   apiClient.getAssistantConversation(...args);
 export const deleteAssistantConversation = (...args) =>
   apiClient.deleteAssistantConversation(...args);
+export const sendAssistantFeedback = (...args) => apiClient.sendAssistantFeedback(...args);
+export const getAlerts = (...args) => apiClient.getAlerts(...args);

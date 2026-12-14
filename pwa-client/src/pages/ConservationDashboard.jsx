@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import AlertsPlaceholder from '../components/AlertsPlaceholder.jsx';
+import AlertsPanel from '../components/AlertsPanel.jsx';
 import AssistantPanel from '../components/AssistantPanel.jsx';
 import FreshnessIndicator from '../components/FreshnessIndicator.jsx';
 import HistoricalMeasurements from '../components/HistoricalMeasurements.jsx';
@@ -374,7 +374,7 @@ export default function ConservationDashboard({
             />
           </section>
 
-          <AlertsPlaceholder />
+          <AlertsPanel mode={dataMode} session={session} />
 
           <HistoricalMeasurements
             zones={zones}

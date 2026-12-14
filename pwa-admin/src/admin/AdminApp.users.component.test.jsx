@@ -54,17 +54,22 @@ describe('Users and thresholds pages', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('An account with this email already exists.');
   });
 
-  it('does not offer thresholds with live data and keeps them illustrative in demo mode', async () => {
-    renderApi();
+  // Phase 6: thresholds are now backed by GET/PUT /api/zones/{zoneId}/thresholds, so the page is offered
+  // with live data too (it was hidden while no endpoint existed). Demo mode keeps working without a server.
+  it('offers thresholds with live data and keeps a demo-only editor in demo mode', async () => {
+    const api = renderApi();
     await screen.findByText('Live admin workspace');
-    expect(screen.queryByRole('link', { name: /Thresholds/ })).toBeNull();
+    await openPage('Thresholds');
+    expect(await screen.findByRole('table', { name: 'Editable thresholds for salle-01' })).toBeTruthy();
+    expect(api.getThresholds).toHaveBeenCalledWith('salle-01');
     cleanup();
+    window.location.hash = '';
 
     render(<AdminApp />);
     await screen.findByText('Total registered devices');
     await openPage('Thresholds');
-    expect(screen.getByText('Not connected yet')).toBeTruthy();
-    expect(screen.getByRole('table', { name: 'Illustrative environmental thresholds' })).toBeTruthy();
+    expect(await screen.findByRole('table', { name: /Editable thresholds for/ })).toBeTruthy();
+    expect(screen.queryByText('Not connected yet')).toBeNull();
   });
 
   it('only simulates account creation in demo mode', async () => {
