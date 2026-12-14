@@ -90,7 +90,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: maven
+          # Pas de "cache: maven" ici : ce job ne resout que contracts et core. Il finirait le premier
+          # et enregistrerait sous la cle partagee (hash des pom.xml) un cache incomplet, jamais
+          # remplace ensuite, qui obligerait les autres jobs a tout retelecharger (HTTP 429 de Central).
 
       - name: MongoDB integration tests (CORE stores)
         run: >-

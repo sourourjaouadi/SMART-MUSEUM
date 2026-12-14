@@ -130,6 +130,7 @@ jobs:
             pwa-admin/package-lock.json
       - name: Build, test and package (deployment/build-linux.sh)
         run: |
+          set -o pipefail  # sans lui, "| tee" masque l'echec du script de build
           mkdir -p build/logs
           bash deployment/build-linux.sh 2>&1 | tee build/logs/build-linux.log
       - name: Verify the release package (CI provenance)
