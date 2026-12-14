@@ -22,6 +22,7 @@ public class ApiRuntimeConfiguration {
         internalTrust(env, profile, https);
         if (required(env, "INTER_SERVICE_TOKEN").length() < 32) throw new IllegalStateException("INTER_SERVICE_TOKEN must contain at least 32 characters");
         if (required(env, "INGEST_SERVICE_TOKEN").length() < 32) throw new IllegalStateException("INGEST_SERVICE_TOKEN must contain at least 32 characters");
+        controlToken(env, profile);
         boolean found = false;
         for (String item : required(env, "CORS_ALLOWED_ORIGINS").split(",")) {
             String origin = item.trim();
@@ -48,6 +49,22 @@ public class ApiRuntimeConfiguration {
             return;
         }
         InternalTls.load(path.get());
+    }
+    /**
+     * Jeton du pont de commandes : facultatif (pont inactif), mais s'il est defini il doit contenir au moins
+     * 32 caracteres et differer des jetons d'ingestion et inter-services. En PROD, CONTROL_ENABLED=true l'exige.
+     */
+    static void controlToken(Function<String, String> env, String profile) {
+        String token = env.apply("CONTROL_SERVICE_TOKEN");
+        boolean enabled = "true".equalsIgnoreCase(String.valueOf(env.apply("CONTROL_ENABLED")).trim());
+        if (token == null || token.isBlank()) {
+            if (profile.equals("prod") && enabled)
+                throw new IllegalStateException("CONTROL_SERVICE_TOKEN must be configured when CONTROL_ENABLED=true in PROD");
+            return;
+        }
+        if (token.length() < 32) throw new IllegalStateException("CONTROL_SERVICE_TOKEN must contain at least 32 characters");
+        if (token.equals(env.apply("INGEST_SERVICE_TOKEN")) || token.equals(env.apply("INTER_SERVICE_TOKEN")))
+            throw new IllegalStateException("CONTROL_SERVICE_TOKEN must differ from INGEST_SERVICE_TOKEN and INTER_SERVICE_TOKEN");
     }
     /** Validates a service base URL and returns true when it uses HTTPS. */
     private static boolean endpoint(String value, String name, String profile) {

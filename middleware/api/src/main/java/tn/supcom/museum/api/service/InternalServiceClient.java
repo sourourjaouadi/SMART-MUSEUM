@@ -68,6 +68,44 @@ public class InternalServiceClient {
     public Alert acknowledgeAlert(String alertId, String by) {
         return corePost("internal/core/alerts/" + segment(alertId) + "/acknowledge", new AlertAcknowledgement(by), Alert.class);
     }
+    // ---- controle HITL (CORE /internal/core/control) ----
+    public List<ActionProposal> proposals(String zoneId, String state) {
+        try (Client c = client()) {
+            var target = c.target(base("CORE_SERVICE_URL")).path("internal/core/control/proposals");
+            if (zoneId != null) target = target.queryParam("zoneId", zoneId);
+            if (state != null) target = target.queryParam("state", state);
+            return readList(invoke(target, MediaType.APPLICATION_JSON_TYPE), new GenericType<List<ActionProposal>>() { });
+        }
+    }
+    public ActionProposal proposal(String id) { return core("internal/core/control/proposals/" + segment(id), ActionProposal.class); }
+    public ActionProposal approveProposal(String id, ProposalDecisionRequest body) {
+        return corePost("internal/core/control/proposals/" + segment(id) + "/approve", body, ActionProposal.class);
+    }
+    public ActionProposal rejectProposal(String id, ProposalDecisionRequest body) {
+        return corePost("internal/core/control/proposals/" + segment(id) + "/reject", body, ActionProposal.class);
+    }
+    public ZoneControl zoneControl(String zoneId) { return core("internal/core/control/zones/" + segment(zoneId), ZoneControl.class); }
+    public ZoneControl stopZone(String zoneId, ProposalDecisionRequest by) {
+        return corePost("internal/core/control/zones/" + segment(zoneId) + "/stop", by, ZoneControl.class);
+    }
+    public ZoneControl resumeZone(String zoneId, ProposalDecisionRequest by) {
+        return corePost("internal/core/control/zones/" + segment(zoneId) + "/resume", by, ZoneControl.class);
+    }
+    public List<ControlCommand> pendingCommands() {
+        try (Client c = client()) {
+            return readList(invoke(c.target(base("CORE_SERVICE_URL")).path("internal/core/control/commands/pending"),
+                    MediaType.APPLICATION_JSON_TYPE), new GenericType<List<ControlCommand>>() { });
+        }
+    }
+    public ControlCommand commandDispatched(String id) {
+        return coreAction("internal/core/control/commands/" + segment(id) + "/dispatched", ControlCommand.class);
+    }
+    public ControlCommand commandAck(String id, CommandAck ack) {
+        return corePost("internal/core/control/commands/" + segment(id) + "/ack", ack, ControlCommand.class);
+    }
+    public DevicePresence presence(String deviceId, DevicePresence presence) {
+        return corePost("internal/core/control/devices/" + segment(deviceId) + "/presence", presence, DevicePresence.class);
+    }
     public DiscoveryResult announce(ThingAnnouncement a) { return corePost("internal/core/things/announce", a, DiscoveryResult.class); }
     public String things() { return coreString("internal/core/things"); }
     public String thing(String id) {

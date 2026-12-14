@@ -344,3 +344,44 @@ test('nouvel essai du pont : meme corps et jeton, attente croissante, abandon ap
   assert.equal(keep.body, '{"a":1}');
   assert.equal(runCtl('fn-control-network-error', { error: { message: 'ECONNREFUSED' } }).out[0].statusCode, 0);
 });
+
+// ---------------------------------------------------------------- presence des appareils (re-validation HITL, P3)
+const statusMsg = (body, topic = 'museum/v1/salle-02/sim-hvac-02/status') => ({ topic, payload: JSON.stringify(body) });
+
+test('presence : statut retenu relaye en POST /api/control/devices/{id}/presence avec le jeton de controle', () => {
+  const sub = flows.find((n) => n.type === 'mqtt in' && n.z === 'tab-control' && n.topic === 'museum/v1/+/+/status');
+  assert.deepEqual([sub?.qos, sub?.datatype], ['1', 'utf8']);
+  const [send, rejected] = runCtl('fn-presence-validate', statusMsg({ status: 'online', deviceId: 'sim-hvac-02', gatewayId: 'gw-1' })).out;
+  assert.equal(rejected, null);
+  assert.equal(send.url, 'http://middleware:8080/api/control/devices/sim-hvac-02/presence');
+  assert.equal(send.headers['X-Control-Token'], 'jeton-controle-de-test');
+  assert.deepEqual(JSON.parse(send.payload), { deviceId: 'sim-hvac-02', zoneId: 'salle-02', status: 'online' });
+  assert.equal(send.stage, 'presence');
+  assert.equal(JSON.parse(runCtl('fn-presence-validate', statusMsg({ status: 'offline', reason: 'lwt' })).out[0].payload).status, 'offline');
+});
+
+for (const [label, msg, reason] of [
+  ['statut inconnu', statusMsg({ status: 'up' }), 'SCHEMA_INVALIDE'],
+  ['appareil usurpe', statusMsg({ status: 'online', deviceId: 'sim-hvac-99' }), 'TOPIC_INCOHERENT'],
+  ['topic invalide', statusMsg({ status: 'online' }, 'museum/v1/salle-02/status'), 'TOPIC_INVALIDE'],
+  ['JSON casse', { topic: 'museum/v1/salle-02/sim-hvac-02/status', payload: '{' }, 'JSON_INVALIDE'],
+]) {
+  test(`presence rejetee : ${label}`, () => {
+    const [send, rejected] = runCtl('fn-presence-validate', msg).out;
+    assert.equal(send, null);
+    assert.equal(rejected.reason, reason);
+  });
+}
+
+test('presence : pont inactif sans jeton, nouvel essai et erreur reseau routes vers le bon appel', () => {
+  assert.deepEqual(runCtl('fn-presence-validate', statusMsg({ status: 'online' }), { BACKEND_URL: 'http://x' }).out, [null, null]);
+  const sw = byId['fn-control-retry-switch'];
+  const idx = sw.rules.findIndex((r) => r.v === 'presence');
+  assert.ok(idx >= 0);
+  assert.deepEqual(sw.wires[idx], ['delay-control-presence']);
+  assert.deepEqual(byId['delay-control-presence'].wires, [['http-control-presence']]);
+  assert.ok(byId['catch-control'].scope.includes('http-control-presence'));
+  assert.deepEqual(byId['http-control-presence'].wires, [['fn-control-route']]);
+  const rejected = runCtl('fn-control-route', { statusCode: 404, stage: 'presence', presence: { deviceId: 'sim-x' }, payload: '{}' }).out[1];
+  assert.match(rejected.detail, /presence sim-x/);
+});

@@ -1040,7 +1040,7 @@
     "type": "function",
     "z": "tab-control",
     "name": "Aiguiller la reponse (controle)",
-    "func": "// Reponse de POST .../dispatched ou .../ack. Sorties : 1 = succes, 2 = rejet definitif, 3 = a reessayer, 4 = alerte 401.\nconst code = msg.statusCode;\nconst label = (msg.stage || '?') + ' ' + ((msg.command && msg.command.commandId) || (msg.ack && msg.ack.commandId) || '?');\nif (code === 200 || code === 204) {\n    node.status({ fill: 'green', shape: 'dot', text: code + ' ' + label });\n    return [msg, null, null, null];\n}\nif (code === 400 || code === 404 || code === 409 || code === 422) {   // refus metier (expiree, inconnue, etat) : pas de nouvel essai\n    msg.reason = 'REFUSE_PAR_MIDDLEWARE_' + code;\n    msg.detail = label + ' : ' + String(msg.payload).slice(0, 300);\n    msg.raw = JSON.stringify(msg.command || msg.ack || {}).slice(0, 500);\n    node.status({ fill: 'yellow', shape: 'ring', text: code + ' ' + label });\n    return [null, msg, null, null];\n}\nif (code === 401) {\n    msg.reason = 'JETON_CONTROLE_REFUSE_401';\n    msg.detail = 'verifier CONTROL_SERVICE_TOKEN';\n    msg.raw = '';\n    node.status({ fill: 'red', shape: 'dot', text: '401 jeton de controle refuse' });\n    return [null, null, null, msg];\n}\nmsg.retryReason = code ? ('HTTP ' + code) : ('reseau : ' + (msg.networkError || 'pas de reponse'));\nnode.status({ fill: 'orange', shape: 'ring', text: msg.retryReason });\nreturn [null, null, msg, null];",
+    "func": "// Reponse de POST .../dispatched, .../ack ou .../presence. Sorties : 1 = succes, 2 = rejet definitif, 3 = a reessayer, 4 = alerte 401.\nconst code = msg.statusCode;\nconst label = (msg.stage || '?') + ' ' + ((msg.command && msg.command.commandId) || (msg.ack && msg.ack.commandId) || (msg.presence && msg.presence.deviceId) || '?');\nif (code === 200 || code === 204) {\n    node.status({ fill: 'green', shape: 'dot', text: code + ' ' + label });\n    return [msg, null, null, null];\n}\nif (code === 400 || code === 404 || code === 409 || code === 422) {   // refus metier (expiree, inconnue, etat) : pas de nouvel essai\n    msg.reason = 'REFUSE_PAR_MIDDLEWARE_' + code;\n    msg.detail = label + ' : ' + String(msg.payload).slice(0, 300);\n    msg.raw = JSON.stringify(msg.command || msg.ack || msg.presence || {}).slice(0, 500);\n    node.status({ fill: 'yellow', shape: 'ring', text: code + ' ' + label });\n    return [null, msg, null, null];\n}\nif (code === 401) {\n    msg.reason = 'JETON_CONTROLE_REFUSE_401';\n    msg.detail = 'verifier CONTROL_SERVICE_TOKEN';\n    msg.raw = '';\n    node.status({ fill: 'red', shape: 'dot', text: '401 jeton de controle refuse' });\n    return [null, null, null, msg];\n}\nmsg.retryReason = code ? ('HTTP ' + code) : ('reseau : ' + (msg.networkError || 'pas de reponse'));\nnode.status({ fill: 'orange', shape: 'ring', text: msg.retryReason });\nreturn [null, null, msg, null];",
     "outputs": 4,
     "timeout": 0,
     "noerr": 0,
@@ -1086,7 +1086,7 @@
     "type": "function",
     "z": "tab-control",
     "name": "Nouvel essai (controle)",
-    "func": "// Nouvel essai (5xx, reseau) : meme corps, attente croissante, abandon apres CONTROL_MAX_ATTEMPTS (10 par defaut).\nconst max = parseInt(env.get('CONTROL_MAX_ATTEMPTS') || '10', 10);\nmsg.attempt = (msg.attempt || 0) + 1;\nif (msg.attempt > max) {\n    msg.reason = 'ABANDON_APRES_' + max + '_ESSAIS';\n    msg.detail = (msg.stage || '?') + ' : ' + msg.retryReason;\n    msg.raw = JSON.stringify(msg.command || msg.ack || {}).slice(0, 500);\n    return [null, msg];\n}\nmsg.delay = Math.min(1000 * Math.pow(2, msg.attempt), 30000);\nmsg.payload = msg.body;\nmsg.headers = { 'Content-Type': 'application/json', 'X-Control-Token': env.get('CONTROL_SERVICE_TOKEN') };\ndelete msg.statusCode; delete msg.responseUrl; delete msg.networkError; delete msg.error;\nnode.status({ fill: 'orange', shape: 'ring', text: 'essai ' + msg.attempt + ' dans ' + (msg.delay / 1000) + ' s' });\nreturn [msg, null];",
+    "func": "// Nouvel essai (5xx, reseau) : meme corps, attente croissante, abandon apres CONTROL_MAX_ATTEMPTS (10 par defaut).\nconst max = parseInt(env.get('CONTROL_MAX_ATTEMPTS') || '10', 10);\nmsg.attempt = (msg.attempt || 0) + 1;\nif (msg.attempt > max) {\n    msg.reason = 'ABANDON_APRES_' + max + '_ESSAIS';\n    msg.detail = (msg.stage || '?') + ' : ' + msg.retryReason;\n    msg.raw = JSON.stringify(msg.command || msg.ack || msg.presence || {}).slice(0, 500);\n    return [null, msg];\n}\nmsg.delay = Math.min(1000 * Math.pow(2, msg.attempt), 30000);\nmsg.payload = msg.body;\nmsg.headers = { 'Content-Type': 'application/json', 'X-Control-Token': env.get('CONTROL_SERVICE_TOKEN') };\ndelete msg.statusCode; delete msg.responseUrl; delete msg.networkError; delete msg.error;\nnode.status({ fill: 'orange', shape: 'ring', text: 'essai ' + msg.attempt + ' dans ' + (msg.delay / 1000) + ' s' });\nreturn [msg, null];",
     "outputs": 2,
     "timeout": 0,
     "noerr": 0,
@@ -1108,7 +1108,7 @@
     "id": "fn-control-retry-switch",
     "type": "switch",
     "z": "tab-control",
-    "name": "vers dispatched ou ack",
+    "name": "vers dispatched, ack ou presence",
     "property": "stage",
     "propertyType": "msg",
     "rules": [
@@ -1121,11 +1121,16 @@
         "t": "eq",
         "v": "ack",
         "vt": "str"
+      },
+      {
+        "t": "eq",
+        "v": "presence",
+        "vt": "str"
       }
     ],
     "checkall": "false",
     "repair": false,
-    "outputs": 2,
+    "outputs": 3,
     "x": 1130,
     "y": 400,
     "wires": [
@@ -1134,6 +1139,9 @@
       ],
       [
         "delay-control-ack"
+      ],
+      [
+        "delay-control-presence"
       ]
     ]
   },
@@ -1195,7 +1203,8 @@
     "scope": [
       "http-control-pending",
       "http-control-dispatched",
-      "http-control-ack"
+      "http-control-ack",
+      "http-control-presence"
     ],
     "uncaught": false,
     "x": 150,
@@ -1339,6 +1348,109 @@
     "wires": [
       [
         "fn-control-reject"
+      ]
+    ]
+  },
+  {
+    "id": "c-ctl4",
+    "type": "comment",
+    "z": "tab-control",
+    "name": "Presence des appareils museum/v1/+/+/status -> POST .../presence (re-validation HITL)",
+    "info": "",
+    "x": 330,
+    "y": 480,
+    "wires": []
+  },
+  {
+    "id": "mqtt-presence",
+    "type": "mqtt in",
+    "z": "tab-control",
+    "name": "statut (presence)",
+    "topic": "museum/v1/+/+/status",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 130,
+    "y": 520,
+    "wires": [
+      [
+        "fn-presence-validate"
+      ]
+    ]
+  },
+  {
+    "id": "fn-presence-validate",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Valider le statut (presence)",
+    "func": "// Statut d'un appareil (museum/v1/{zone}/{device}/status, retenu + LWT) -> POST /api/control/devices/{id}/presence.\n// Sert a la re-validation HITL (« appareil en ligne »). Sortie 1 = a envoyer, sortie 2 = rejete (journal).\nconst ID = /^[A-Za-z0-9._-]{1,64}$/;\nfunction reject(reason, detail) {\n    msg.reason = reason;\n    msg.detail = detail;\n    msg.raw = typeof msg.payload === 'string' ? msg.payload.slice(0, 500) : JSON.stringify(msg.payload).slice(0, 500);\n    node.status({ fill: 'yellow', shape: 'ring', text: reason });\n    return [null, msg];\n}\nconst token = env.get('CONTROL_SERVICE_TOKEN');\nconst base = env.get('BACKEND_URL');\nif (!token || !base) return [null, null]; // pont inactif : rien a relayer, rien a journaliser\nconst parts = String(msg.topic || '').split('/');\nif (parts.length !== 5 || parts[0] !== 'museum' || parts[1] !== 'v1' || parts[4] !== 'status' || !ID.test(parts[2]) || !ID.test(parts[3])) {\n    return reject('TOPIC_INVALIDE', String(msg.topic));\n}\nif (typeof msg.payload === 'string' && msg.payload.length > 2048) return reject('STATUT_TROP_GRAND', 'plus de 2048 caracteres');\nlet s;\ntry {\n    s = JSON.parse(msg.payload);\n} catch (e) {\n    return reject('JSON_INVALIDE', e.message);\n}\nif (s === null || typeof s !== 'object' || Array.isArray(s)) return reject('SCHEMA_INVALIDE', 'objet JSON attendu');\nif (s.status !== 'online' && s.status !== 'offline') return reject('SCHEMA_INVALIDE', 'status doit valoir online ou offline');\nif (s.deviceId !== undefined && s.deviceId !== parts[3]) return reject('TOPIC_INCOHERENT', 'deviceId different du topic');\nconst body = { deviceId: parts[3], zoneId: parts[2], status: s.status };\nmsg.method = 'POST';\nmsg.url = base.replace(/\\/+$/, '') + '/api/control/devices/' + encodeURIComponent(parts[3]) + '/presence';\nmsg.headers = { 'Content-Type': 'application/json', 'X-Control-Token': token };\nmsg.payload = JSON.stringify(body);\nmsg.body = msg.payload;\nmsg.stage = 'presence';\nmsg.presence = body;\nnode.status({ fill: 'green', shape: 'dot', text: parts[3] + ' ' + s.status });\nreturn [msg, null];\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 360,
+    "y": 520,
+    "wires": [
+      [
+        "http-control-presence"
+      ],
+      [
+        "fn-control-reject"
+      ]
+    ]
+  },
+  {
+    "id": "http-control-presence",
+    "type": "http request",
+    "z": "tab-control",
+    "name": "POST .../presence",
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 600,
+    "y": 520,
+    "wires": [
+      [
+        "fn-control-route"
+      ]
+    ]
+  },
+  {
+    "id": "delay-control-presence",
+    "type": "delay",
+    "z": "tab-control",
+    "name": "attente (presence)",
+    "pauseType": "delayv",
+    "timeout": "5",
+    "timeoutUnits": "seconds",
+    "rate": "1",
+    "nbRateUnits": "1",
+    "rateUnits": "second",
+    "randomFirst": "1",
+    "randomLast": "5",
+    "randomUnits": "seconds",
+    "drop": false,
+    "allowrate": false,
+    "outputs": 1,
+    "x": 1370,
+    "y": 480,
+    "wires": [
+      [
+        "http-control-presence"
       ]
     ]
   }

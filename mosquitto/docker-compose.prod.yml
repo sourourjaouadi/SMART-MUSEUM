@@ -36,6 +36,10 @@ services:
       BACKEND_URL: ${BACKEND_URL:?definir BACKEND_URL (ex. https://api.smartmuseum.example)}
       INGEST_SERVICE_TOKEN: ${INGEST_SERVICE_TOKEN:?definir INGEST_SERVICE_TOKEN}
       INGEST_MAX_ATTEMPTS: ${INGEST_MAX_ATTEMPTS:-30}
+      # Pont de commandes HITL : inactif tant que CONTROL_SERVICE_TOKEN est vide (valeur de prod.env).
+      CONTROL_SERVICE_TOKEN: ${CONTROL_SERVICE_TOKEN:-}
+      CONTROL_POLL_SECONDS: ${CONTROL_POLL_SECONDS:-5}
+      CONTROL_MAX_ATTEMPTS: ${CONTROL_MAX_ATTEMPTS:-10}
       REJECTED_LOG_FILE: /data/logs/rejected.jsonl
       TZ: UTC
     volumes:
