@@ -10,10 +10,13 @@ import {
   deleteAssistantConversation as defaultDeleteConversation,
   getAssistantConversation as defaultGetConversation,
   listAssistantConversations as defaultListConversations,
+  sendAssistantFeedback as defaultSendFeedback,
 } from '../services/dataSource.js';
 
 const MAX_LENGTH = 1000;
 const SECTION_TITLES = ['Mesures observées', 'Recommandations'];
+/** MCP tool that may create a PENDING proposal: the assistant never executes anything itself. */
+const PROPOSAL_TOOL = 'requestClimateAction';
 
 /** Splits an answer into its "Mesures observées" / "Recommandations" blocks; other text stays as notes. */
 export function splitAnswer(answer) {
@@ -101,6 +104,7 @@ export default function AssistantPanel({
   listConversations = defaultListConversations,
   getConversation = defaultGetConversation,
   deleteConversation = defaultDeleteConversation,
+  sendFeedback = defaultSendFeedback,
 }) {
   const [question, setQuestion] = useState('');
   const [history, setHistory] = useState([]);
@@ -112,6 +116,7 @@ export default function AssistantPanel({
   const [historyError, setHistoryError] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [retryTurn, setRetryTurn] = useState(null);
+  const [feedback, setFeedback] = useState({});
   const hasSession = Boolean(session?.accessToken);
   const sessionUserId = session?.user?.userId ?? null;
   const requestContext = `${mode}:${sessionUserId ?? ''}`;
@@ -144,6 +149,7 @@ export default function AssistantPanel({
     setError(null);
     setHistoryError(null);
     setDeletingId(null);
+    setFeedback({});
 
     if (mode !== 'api' || !hasSession) {
       setHistoryLoading(false);
@@ -286,6 +292,26 @@ export default function AssistantPanel({
     setQuestion('');
     setError(null);
     setHistoryError(null);
+  }
+
+  async function rateAnswer(runId, rating) {
+    const current = feedback[runId];
+    if (!runId || current?.pending || current?.rating === rating) return;
+    const requestContextAtStart = requestContext;
+    setFeedback((items) => ({ ...items, [runId]: { rating: current?.rating, pending: true, error: null } }));
+    try {
+      const receipt = await sendFeedback(runId, rating, { mode });
+      if (requestContextRef.current !== requestContextAtStart) return;
+      setFeedback((items) => ({ ...items, [runId]: { rating: receipt.rating, pending: false, error: null } }));
+    } catch (caught) {
+      if (requestContextRef.current !== requestContextAtStart) return;
+      const message = caught?.status === 404
+        ? 'Cette réponse ne peut plus être évaluée.'
+        : caught?.status === 401
+          ? 'Votre session a expiré. Reconnectez-vous.'
+          : 'Votre avis n’a pas pu être enregistré. Réessayez.';
+      setFeedback((items) => ({ ...items, [runId]: { rating: current?.rating, pending: false, error: message } }));
+    }
   }
 
   async function removeConversation(id) {
@@ -431,6 +457,41 @@ export default function AssistantPanel({
                       {item.sources?.length > 0 && <><br />Sources : {item.sources.join(' ; ')}</>}
                       {item.mode === 'mock' && <><br />Mode démonstration</>}
                     </p>
+                    {item.toolsUsed?.includes(PROPOSAL_TOOL) && (
+                      <p className="assistant-message__proposal" role="note">
+                        Proposition en attente de validation par un administrateur : si une proposition de
+                        régulation a été créée, rien n’est exécuté sans décision humaine.
+                      </p>
+                    )}
+                    {item.runId && (
+                      <div className="assistant-message__feedback" role="group" aria-label="Avis sur cette réponse">
+                        <span>Cette réponse vous a-t-elle aidé ?</span>
+                        <button
+                          type="button"
+                          aria-label="Réponse utile"
+                          aria-pressed={feedback[item.runId]?.rating === 'up'}
+                          disabled={Boolean(feedback[item.runId]?.pending)}
+                          onClick={() => void rateAnswer(item.runId, 'up')}
+                        >
+                          👍
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Réponse pas utile"
+                          aria-pressed={feedback[item.runId]?.rating === 'down'}
+                          disabled={Boolean(feedback[item.runId]?.pending)}
+                          onClick={() => void rateAnswer(item.runId, 'down')}
+                        >
+                          👎
+                        </button>
+                        {feedback[item.runId]?.rating && !feedback[item.runId]?.error && (
+                          <span role="status">Merci pour votre avis.</span>
+                        )}
+                        {feedback[item.runId]?.error && (
+                          <span className="assistant-panel__error" role="alert">{feedback[item.runId].error}</span>
+                        )}
+                      </div>
+                    )}
                     {item.sourceReferences?.length > 0 && (
                       <details className="assistant-message__references">
                         <summary>Références des sources ({item.sourceReferences.length})</summary>

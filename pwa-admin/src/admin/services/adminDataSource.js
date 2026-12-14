@@ -6,6 +6,8 @@ import {
   setZoneLocation,
   validateLocation,
 } from './adminService.js';
+import { createClimateMock } from './climateMock.js';
+import { validateThresholds } from './thresholds.js';
 
 // One interface, two implementations: 'mock' (local demo data) and 'api' (middleware).
 // Every action returns only the snapshot slices it changed, e.g. { devices } or { zones, devices }.
@@ -76,6 +78,30 @@ export function createMockDataSource() {
       const account = validateClientAccount(fields);
       return { userId: 'demo-only', name: account.name, email: account.email, role: 'CLIENT', status: 'active', zoneIds: account.zoneIds, simulated: true };
     },
+    // Alerts, HITL proposals, kill switch, thresholds and AI metrics: in-memory demo state only.
+    climate: createClimateMock(),
+  };
+}
+
+/** Same interface as createClimateMock, backed by the middleware API (every call authenticated). */
+export function createApiClimate(api) {
+  return {
+    getAlerts: (filters) => api.getAlerts(filters),
+    acknowledgeAlert: (alertId) => api.acknowledgeAlert(alertId),
+    getProposals: (filters) => api.getProposals(filters),
+    getProposal: (proposalId) => api.getProposal(proposalId),
+    approveProposal: (proposalId, decision) => api.approveProposal(proposalId, decision),
+    rejectProposal: (proposalId, decision) => api.rejectProposal(proposalId, decision),
+    explainProposal: (proposalId) => api.explainProposal(proposalId),
+    getZoneControl: (zoneId) => api.getZoneControl(zoneId),
+    stopZone: (zoneId) => api.stopZone(zoneId),
+    resumeZone: (zoneId) => api.resumeZone(zoneId),
+    getThresholds: (zoneId) => api.getThresholds(zoneId),
+    // Checked locally with the CORE rules first, so a value that is certain to be refused is never sent.
+    saveThresholds: async (zoneId, thresholds) => api.saveThresholds(zoneId, validateThresholds(thresholds)),
+    getLatestMeasurements: (zoneId) => api.getLatestMeasurements(zoneId),
+    getMeasurements: (filters) => api.getMeasurements(filters),
+    getAiMetrics: (range) => api.getAiMetrics(range),
   };
 }
 
@@ -88,7 +114,7 @@ export function createApiDataSource(api = createAdminApiClient()) {
         label: 'Live data from the Smart Museum middleware.',
         devices,
         zones: mergeZones(zones, devices),
-        // No thresholds or user-list endpoint exists; no sample values in API mode.
+        // Thresholds are loaded per zone by the Thresholds page; no user-list endpoint exists.
         thresholds: [],
         users: [],
       };
@@ -114,6 +140,7 @@ export function createApiDataSource(api = createAdminApiClient()) {
     },
     getThingDescription: (deviceId) => api.getThingDescription(deviceId),
     provisionClient: (fields) => api.provisionClient(validateClientAccount(fields)),
+    climate: createApiClimate(api),
   };
 }
 
