@@ -93,7 +93,7 @@ fi
 # newer Maven (resolver 2). Linear back-off: 10 s, 20 s, ... 80 s, about 6 minutes in the worst case.
 MAVEN_ARGS=(-B -ntp -Daether.connector.http.retryHandler.count=5
   -Daether.transport.http.retryHandler.count=8 -Daether.transport.http.retryHandler.interval=10000
-  -Daether.transport.http.retryHandler.serviceUnavailable=429,503)
+  "-Daether.transport.http.retryHandler.serviceUnavailable=429,503")
 if [ "$SKIP_TESTS" = 0 ]; then
   log "Middleware: mvn clean verify (tests included)"
   mvn "${MAVEN_ARGS[@]}" -f middleware/pom.xml clean verify
