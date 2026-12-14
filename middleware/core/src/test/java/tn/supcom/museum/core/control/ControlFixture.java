@@ -62,6 +62,10 @@ final class ControlFixture {
                     .max(java.util.Comparator.comparing(m -> Instant.parse(m.observedAt)));
         }
         @Override public Optional<Alert> alert(String alertId) { return Optional.ofNullable(alerts.get(alertId)); }
+        @Override public Optional<Alert> activeOutOfRange(String zoneId, String property) {
+            return alerts.values().stream().filter(x -> zoneId.equals(x.zoneId) && property.equals(x.property)
+                    && Alert.OUT_OF_RANGE.equals(x.rule) && !Alert.RESOLVED.equals(x.state)).findFirst();
+        }
         @Override public void setActionNote(String alertId, String note) { notes.put(alertId, note); }
     }
 

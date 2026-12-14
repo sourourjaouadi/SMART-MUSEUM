@@ -20,10 +20,13 @@ import tn.supcom.museum.contracts.security.InternalServiceRequired;
 import tn.supcom.museum.core.control.ControlService;
 import tn.supcom.museum.core.geo.LocationService;
 import tn.supcom.museum.core.model.ActionProposal;
+import tn.supcom.museum.core.model.AgentActionRequest;
+import tn.supcom.museum.core.model.AgentActionResult;
 import tn.supcom.museum.core.model.CommandAck;
 import tn.supcom.museum.core.model.ControlCommand;
 import tn.supcom.museum.core.model.DevicePresence;
 import tn.supcom.museum.core.model.ProposalDecisionRequest;
+import tn.supcom.museum.core.model.ProposalExplanation;
 import tn.supcom.museum.core.model.ZoneControl;
 
 import java.util.List;
@@ -54,6 +57,19 @@ public class InternalControlResource {
 
     @POST @Path("/proposals/{id}/reject")
     public ActionProposal reject(@PathParam("id") String id, ProposalDecisionRequest body) { return control.reject(id, body); }
+
+    /** Demande de l'assistant : au plus une proposition PENDING d'origine AGENT, bornee par la politique. */
+    @POST @Path("/proposals/agent-requests")
+    public AgentActionResult agentRequest(AgentActionRequest body) {
+        if (body != null && body.zoneId != null) locations.zone(body.zoneId);
+        return control.requestByAgent(body);
+    }
+
+    /** Explication pour le decideur humain (texte et sources seulement). */
+    @POST @Path("/proposals/{id}/explanation")
+    public ActionProposal explanation(@PathParam("id") String id, ProposalExplanation body) {
+        return control.saveExplanation(id, body);
+    }
 
     @GET @Path("/zones/{zoneId}")
     public ZoneControl zone(@PathParam("zoneId") String zoneId) {

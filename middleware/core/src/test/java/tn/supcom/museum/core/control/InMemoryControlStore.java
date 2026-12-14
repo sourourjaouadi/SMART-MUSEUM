@@ -21,7 +21,7 @@ import java.util.Set;
  * (via la correspondance document de MongoControlStore, ce qui la teste aussi), compare-and-set
  * synchronise sur {state, version}, unicite de la proposition active par cle.
  */
-final class InMemoryControlStore implements ControlStore {
+class InMemoryControlStore implements ControlStore {
     private final Map<String, org.bson.Document> proposals = new LinkedHashMap<>();
     private final Map<String, org.bson.Document> commands = new LinkedHashMap<>();
     private final Map<String, ZoneControl> zones = new HashMap<>();

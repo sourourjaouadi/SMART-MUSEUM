@@ -260,8 +260,9 @@ public class MongoControlStore implements ControlStore {
                 .append("zoneId", p.zoneId).append("deviceId", p.deviceId).append("actionType", p.actionType)
                 .append("parameters", new Document(p.parameters == null ? Map.of() : p.parameters))
                 .append("origin", p.origin).append("requestedBy", p.requestedBy).append("alertId", p.alertId)
-                .append("rationale", p.rationale).append("agentExplanation", p.agentExplanation)
-                .append("sources", p.sources == null ? List.of() : p.sources)
+                .append("rationale", p.rationale).append("requestReason", p.requestReason)
+                .append("agentExplanation", p.agentExplanation)
+                .append("sources", p.sources == null ? List.of() : p.sources).append("explainedAt", date(p.explainedAt))
                 .append("risks", p.risks == null ? List.of() : p.risks)
                 .append("state", p.state).append("version", p.version)
                 .append("createdAt", date(p.createdAt)).append("expiresAt", date(p.expiresAt))
@@ -291,8 +292,10 @@ public class MongoControlStore implements ControlStore {
         p.requestedBy = d.getString("requestedBy");
         p.alertId = d.getString("alertId");
         p.rationale = d.getString("rationale");
+        p.requestReason = d.getString("requestReason");
         p.agentExplanation = d.getString("agentExplanation");
         p.sources = strings(d.getList("sources", String.class));
+        p.explainedAt = text(d.getDate("explainedAt"));
         p.risks = strings(d.getList("risks", String.class));
         p.state = d.getString("state");
         Number version = d.get("version", Number.class);

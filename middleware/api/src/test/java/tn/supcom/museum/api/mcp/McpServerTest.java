@@ -83,15 +83,18 @@ class McpServerTest {
         List<String> names = new ArrayList<>();
         tools.forEach(t -> names.add(t.path("name").asText()));
         assertEquals(List.of("listMyZones", "getLatestMeasurements", "getHistoricalMeasurements", "getDeviceStatus",
-                "searchApprovedGuidance"), names);
+                "searchApprovedGuidance", "getActiveAlerts", "getZoneThresholds", "getActionProposals",
+                "requestClimateAction"), names);
         for (JsonNode t : tools) {
-            assertEquals("object", t.path("inputSchema").path("type").asText(), t.path("name").asText());
+            String name = t.path("name").asText();
+            assertEquals("object", t.path("inputSchema").path("type").asText(), name);
             assertFalse(t.path("description").asText().isBlank());
-            assertTrue(t.path("annotations").path("readOnlyHint").asBoolean());
+            // Phase 4 : seul requestClimateAction n'est pas en lecture seule (il cree une proposition PENDING).
+            assertEquals(!"requestClimateAction".equals(name), t.path("annotations").path("readOnlyHint").asBoolean(), name);
+            assertFalse(t.path("annotations").path("destructiveHint").asBoolean(true), name);
         }
         assertEquals("zoneId", tools.get(1).path("inputSchema").path("required").get(0).asText());
         assertEquals(500, tools.get(2).path("inputSchema").path("properties").path("limit").path("maximum").asInt());
-        assertFalse(names.contains("getActiveAlerts"), "no alerts module in InternalServiceClient yet");
     }
 
     @Test
@@ -345,7 +348,7 @@ class McpServerTest {
         JsonNode list = json(call(McpFixtures.ADMIN, modern("tools/list", ""),
                 Map.of("MCP-Protocol-Version", "2026-07-28", "Mcp-Method", "tools/list"))).path("result");
         assertEquals("private", list.path("cacheScope").asText());
-        assertEquals(5, list.path("tools").size());
+        assertEquals(9, list.path("tools").size(), "5 outils de lecture + 4 outils HITL de la Phase 4");
 
         String call = modern("tools/call", "\"name\":\"getLatestMeasurements\",\"arguments\":{\"zoneId\":\"salle-01\"}");
         assertFalse(json(call(McpFixtures.CLIENT_SALLE_01, call, Map.of("MCP-Protocol-Version", "2026-07-28",

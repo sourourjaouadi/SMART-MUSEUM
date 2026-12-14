@@ -72,6 +72,11 @@ public class RepositoryControlEnvironment implements ControlEnvironment {
     }
 
     @Override
+    public Optional<Alert> activeOutOfRange(String zoneId, String property) {
+        return alerts.findActive(zoneId, property, Alert.OUT_OF_RANGE);
+    }
+
+    @Override
     public void setActionNote(String alertId, String note) {
         alerts.setActionNote(alertId, note);
     }
