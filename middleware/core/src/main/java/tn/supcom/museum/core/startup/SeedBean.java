@@ -6,6 +6,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.json.bind.Jsonb;
 import jakarta.json.bind.JsonbBuilder;
+import tn.supcom.museum.core.climate.ThresholdService;
 import tn.supcom.museum.core.config.Env;
 import tn.supcom.museum.core.config.RuntimeConfiguration;
 import tn.supcom.museum.core.model.Device;
@@ -37,6 +38,8 @@ public class SeedBean {
     ThingRepository things;
     @Inject
     ZoneRepository zones;
+    @Inject
+    ThresholdService thresholds;
 
     void onStart(@Observes @Initialized(ApplicationScoped.class) Object init) {
         RuntimeConfiguration.validateCore();
@@ -45,6 +48,14 @@ public class SeedBean {
             for (Zone zone : sampleZones()) zones.insertIfAbsent(zone);
         } catch (RuntimeException e) {
             LOG.log(Level.WARNING, "Seed des zones impossible ({0})", e.getClass().getSimpleName());
+        }
+        // Seuils d'exemple : DEV uniquement (jamais en PROD, meme si le seed etait active par erreur).
+        if ("dev".equalsIgnoreCase(Env.get("SMART_MUSEUM_ENV", ""))) {
+            try {
+                thresholds.seedDevDefaults(sampleZones().stream().map(z -> z.zoneId).toList());
+            } catch (RuntimeException e) {
+                LOG.log(Level.WARNING, "Seed des seuils impossible ({0})", e.getClass().getSimpleName());
+            }
         }
         String broker = Env.get("MQTT_BROKER_URI", "mqtt://localhost:1883");
         try (Jsonb jsonb = JsonbBuilder.create()) {

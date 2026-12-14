@@ -1,5 +1,10 @@
 # ACL de l'ecouteur interne 1883 (reseau Docker uniquement, jamais publie).
-# Les clients anonymes de cet ecouteur (Node-RED) peuvent seulement LIRE les topics du musee.
+# Les clients anonymes de cet ecouteur (Node-RED) peuvent seulement LIRE les topics du musee,
+# sauf les commandes HITL (ecriture, plus bas).
 topic read museum/v1/+/+/telemetry
 topic read museum/v1/+/+/status
 topic read museum/v1/+/+/td
+# HITL : le pont de commandes Node-RED lit les acquittements et publie les commandes
+# approuvees par un humain (relevees dans la file de commandes du middleware).
+topic read museum/v1/+/+/ack
+topic write museum/v1/+/+/cmd

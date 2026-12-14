@@ -205,3 +205,142 @@ test('erreur reseau (TD) : code 0 puis nouvel essai', () => {
   const announcement = JSON.parse(announcementMsg().payload);
   assert.match(run('fn-td-route', { ...marked, announcement }).out[2].retryReason, /ECONNREFUSED/);
 });
+
+// ---------------------------------------------------------------- pont de commandes HITL (P2)
+const CTL_ENV = { CONTROL_SERVICE_TOKEN: 'jeton-controle-de-test', BACKEND_URL: 'http://middleware:8080/', CONTROL_MAX_ATTEMPTS: '3' };
+
+function runCtl(id, msg, env = CTL_ENV, store = new Map()) {
+  const n = byId[id];
+  assert.equal(n?.type, 'function', `noeud function ${id} absent`);
+  const errors = [];
+  const node = { status: () => {}, error: (e) => errors.push(e), warn: () => {} };
+  const context = { get: (k) => store.get(k), set: (k, v) => store.set(k, v) };
+  const fn = new Function('msg', 'node', 'env', 'context', 'flow', 'global', n.func);
+  const out = fn(structuredClone(msg), node, { get: (k) => env[k] }, context, {}, {});
+  return { out: Array.isArray(out) ? out : [out], errors };
+}
+
+const cmd = (over = {}) => ({
+  commandId: randomUUID(), proposalId: randomUUID(), deviceId: 'sim-hvac-02', zoneId: 'salle-02', seq: 1,
+  action: 'setMode', input: 'cool', issuedAt: new Date().toISOString(),
+  expiresAt: new Date(Date.now() + 5 * 60000).toISOString(), ...over,
+});
+
+test('pont HITL : onglet dedie, abonnement ack QoS 1, publication cmd QoS 1 non retenue', () => {
+  assert.equal(byId['tab-control']?.type, 'tab');
+  const ack = flows.find((n) => n.type === 'mqtt in' && n.topic === 'museum/v1/+/+/ack');
+  assert.deepEqual([ack.qos, ack.datatype, ack.z], ['1', 'utf8', 'tab-control']);
+  const out = byId['mqtt-cmd-out'];
+  assert.deepEqual([out.type, out.qos, out.retain, out.topic, out.broker], ['mqtt out', '1', 'false', '', 'broker']);
+  for (const n of flows.filter((x) => x.z === 'tab-control' && x.type === 'function')) {
+    assert.ok(!n.func.includes('INGEST_SERVICE_TOKEN'), `${n.id} : le pont n utilise jamais le jeton d ingestion`);
+    if (n.func.includes('X-Control-Token')) assert.ok(n.func.includes("env.get('CONTROL_SERVICE_TOKEN')"), n.id);
+  }
+  assert.ok(!/"X-Control-Token"\s*:\s*"[^"]/.test(JSON.stringify(flows)), 'jeton de controle en clair');
+  for (const n of flows.filter((x) => x.z === 'tab-control' && x.type === 'switch')) assert.equal(n.wires.length, n.outputs, n.id);
+});
+
+test('releve : GET /api/control/commands/pending avec le jeton de controle, espace par CONTROL_POLL_SECONDS', () => {
+  const store = new Map();
+  const first = runCtl('fn-control-poll', {}, CTL_ENV, store).out[0];
+  assert.equal(first.method, 'GET');
+  assert.equal(first.url, 'http://middleware:8080/api/control/commands/pending');
+  assert.equal(first.headers['X-Control-Token'], 'jeton-controle-de-test');
+  assert.equal(first.headers['X-Service-Token'], undefined);
+  assert.equal(runCtl('fn-control-poll', {}, CTL_ENV, store).out[0], null, 'deux releves dans la meme periode : un seul');
+  store.set('lastPoll', Date.now() - 6000);
+  assert.ok(runCtl('fn-control-poll', {}, CTL_ENV, store).out[0]);
+  store.set('lastPoll', Date.now() - 6000);
+  assert.equal(runCtl('fn-control-poll', {}, { ...CTL_ENV, CONTROL_POLL_SECONDS: '30' }, store).out[0], null);
+  assert.equal(runCtl('fn-control-poll', {}, { BACKEND_URL: 'http://x' }).out[0], null, 'sans jeton : pont inactif');
+});
+
+test('commandes en attente : publiees dans l ordre sur leur topic cmd, puis signalees dispatched', () => {
+  const a = cmd(), b = cmd({ action: 'setTargetTemperature', input: 21, seq: 2, proposalId: a.proposalId });
+  const [publish, dispatched, rejected, alert] = runCtl('fn-control-split', { statusCode: 200, payload: JSON.stringify([a, b]) }).out;
+  assert.equal(alert, null);
+  assert.deepEqual(rejected, []);
+  assert.deepEqual(publish.map((m) => m.topic), ['museum/v1/salle-02/sim-hvac-02/cmd', 'museum/v1/salle-02/sim-hvac-02/cmd']);
+  assert.deepEqual(publish.map((m) => JSON.parse(m.payload).action), ['setMode', 'setTargetTemperature']);
+  assert.deepEqual(Object.keys(JSON.parse(publish[0].payload)).sort(), ['action', 'commandId', 'expiresAt', 'input', 'issuedAt']);
+  assert.ok(publish.every((m) => m.qos === 1 && m.retain === false));
+  assert.equal(dispatched[1].url, `http://middleware:8080/api/control/commands/${b.commandId}/dispatched`);
+  assert.equal(dispatched[1].headers['X-Control-Token'], 'jeton-controle-de-test');
+  assert.equal(dispatched[1].stage, 'dispatched');
+});
+
+test('commandes mal formees ou expirees : jamais publiees, journalisees', () => {
+  const list = [cmd({ commandId: 'oops' }), cmd({ action: 'reboot' }), cmd({ deviceId: 'a/b' }),
+    cmd({ expiresAt: new Date(Date.now() - 1000).toISOString() }), cmd({ input: undefined })];
+  const [publish, dispatched, rejected] = runCtl('fn-control-split', { statusCode: 200, payload: JSON.stringify(list) }).out;
+  assert.deepEqual(publish, []);
+  assert.deepEqual(dispatched, []);
+  assert.deepEqual(rejected.map((r) => r.reason).sort(), ['COMMANDE_EXPIREE', 'COMMANDE_INVALIDE', 'COMMANDE_INVALIDE', 'COMMANDE_INVALIDE', 'COMMANDE_INVALIDE']);
+});
+
+test('reponse du releve : 401 alerte, 5xx et reseau attendent le releve suivant, JSON casse journalise', () => {
+  assert.equal(runCtl('fn-control-split', { statusCode: 401, payload: '' }).out[3].reason, 'JETON_CONTROLE_REFUSE_401');
+  for (const statusCode of [0, 500, 503]) assert.deepEqual(runCtl('fn-control-split', { statusCode, payload: '' }).out, [null, null, null, null]);
+  assert.equal(runCtl('fn-control-split', { statusCode: 200, payload: '{oops' }).out[2].reason, 'REPONSE_INVALIDE');
+  assert.equal(runCtl('fn-control-split', { statusCode: 200, payload: '{}' }).out[2].reason, 'REPONSE_INVALIDE');
+});
+
+const ackMsg = (body, topic = 'museum/v1/salle-02/sim-hvac-02/ack') => ({ topic, payload: JSON.stringify(body) });
+
+test('acquittement valide : POST /api/control/commands/{id}/ack, appareil et zone tires du topic', () => {
+  const id = randomUUID();
+  const [send, rejected] = runCtl('fn-ack-validate', ackMsg({ commandId: id, deviceId: 'sim-hvac-02', status: 'DONE', appliedAt: new Date().toISOString(), state: { mode: 'cool' } })).out;
+  assert.equal(rejected, null);
+  assert.equal(send.url, `http://middleware:8080/api/control/commands/${id}/ack`);
+  assert.equal(send.method, 'POST');
+  assert.equal(send.headers['X-Control-Token'], 'jeton-controle-de-test');
+  const body = JSON.parse(send.payload);
+  assert.deepEqual([body.deviceId, body.zoneId, body.status], ['sim-hvac-02', 'salle-02', 'DONE']);
+  assert.equal(body.state, undefined, 'seuls les champs du contrat sont relayes');
+  assert.equal(send.body, send.payload);
+});
+
+for (const [label, msg, reason] of [
+  ['JSON casse', { topic: 'museum/v1/salle-02/sim-hvac-02/ack', payload: '{"commandId":' }, 'JSON_INVALIDE'],
+  ['commandId invalide', ackMsg({ commandId: '42', status: 'DONE' }), 'SCHEMA_INVALIDE'],
+  ['statut inconnu', ackMsg({ commandId: randomUUID(), status: 'OK' }), 'SCHEMA_INVALIDE'],
+  ['raison trop longue', ackMsg({ commandId: randomUUID(), status: 'REJECTED', reason: 'x'.repeat(501) }), 'SCHEMA_INVALIDE'],
+  ['appareil usurpe', ackMsg({ commandId: randomUUID(), status: 'DONE', deviceId: 'sim-hvac-99' }), 'TOPIC_INCOHERENT'],
+  ['topic invalide', ackMsg({ commandId: randomUUID(), status: 'DONE' }, 'museum/v1/salle-02/ack'), 'TOPIC_INVALIDE'],
+  ['message trop grand', { topic: 'museum/v1/salle-02/sim-hvac-02/ack', payload: 'x'.repeat(5000) }, 'ACK_TROP_GRAND'],
+]) {
+  test(`acquittement rejete : ${label}`, () => {
+    const [send, rejected] = runCtl('fn-ack-validate', msg).out;
+    assert.equal(send, null);
+    assert.equal(rejected.reason, reason);
+  });
+}
+
+test('acquittement sans jeton de controle : rien n est relaye, erreur signalee', () => {
+  const { out, errors } = runCtl('fn-ack-validate', ackMsg({ commandId: randomUUID(), status: 'DONE' }), { BACKEND_URL: 'http://x' });
+  assert.equal(out[0], null);
+  assert.equal(out[1].reason, 'JETON_CONTROLE_ABSENT');
+  assert.equal(errors.length, 1);
+});
+
+test('aiguillage des reponses dispatched / ack : 4xx sans nouvel essai, 5xx et reseau reessayes, 401 alerte', () => {
+  const route = (statusCode) => runCtl('fn-control-route', { statusCode, stage: 'ack', ack: { commandId: 'c' }, payload: '{}' }).out.findIndex((o) => o !== null);
+  for (const c of [200, 204]) assert.equal(route(c), 0);
+  for (const c of [400, 404, 409, 422]) assert.equal(route(c), 1);
+  for (const c of [0, 500, 502, 503]) assert.equal(route(c), 2);
+  assert.equal(route(401), 3);
+});
+
+test('nouvel essai du pont : meme corps et jeton, attente croissante, abandon apres le maximum', () => {
+  const body = JSON.stringify({ deviceId: 'sim-hvac-02', zoneId: 'salle-02', status: 'DONE' });
+  const [again] = runCtl('fn-control-retry', { stage: 'ack', body, payload: '{"error":"x"}', headers: {}, statusCode: 503, retryReason: 'HTTP 503' }).out;
+  assert.equal(again.payload, body);
+  assert.equal(again.delay, 2000);
+  assert.equal(again.headers['X-Control-Token'], 'jeton-controle-de-test');
+  assert.equal(again.statusCode, undefined);
+  const [, abandoned] = runCtl('fn-control-retry', { stage: 'ack', body, attempt: 3, retryReason: 'HTTP 503', ack: { commandId: 'c' } }).out;
+  assert.equal(abandoned.reason, 'ABANDON_APRES_3_ESSAIS');
+  const keep = runCtl('fn-control-keep-dispatched', { payload: '{"a":1}' }).out[0];
+  assert.equal(keep.body, '{"a":1}');
+  assert.equal(runCtl('fn-control-network-error', { error: { message: 'ECONNREFUSED' } }).out[0].statusCode, 0);
+});

@@ -52,6 +52,22 @@ public class InternalServiceClient {
                     new GenericType<List<Measurement>>() { });
         }
     }
+    public ZoneThresholds thresholds(String zoneId) { return core("internal/core/zones/" + segment(zoneId) + "/thresholds", ZoneThresholds.class); }
+    public ZoneThresholds saveThresholds(String zoneId, ZoneThresholds body) {
+        return coreWrite("PUT", "internal/core/zones/" + segment(zoneId) + "/thresholds", body, ZoneThresholds.class);
+    }
+    public List<Alert> alerts(String zoneId, String state) {
+        try (Client c = client()) {
+            var target = c.target(base("CORE_SERVICE_URL")).path("internal/core/alerts");
+            if (zoneId != null) target = target.queryParam("zoneId", zoneId);
+            if (state != null) target = target.queryParam("state", state);
+            return readList(invoke(target, MediaType.APPLICATION_JSON_TYPE), new GenericType<List<Alert>>() { });
+        }
+    }
+    public Alert alert(String alertId) { return core("internal/core/alerts/" + segment(alertId), Alert.class); }
+    public Alert acknowledgeAlert(String alertId, String by) {
+        return corePost("internal/core/alerts/" + segment(alertId) + "/acknowledge", new AlertAcknowledgement(by), Alert.class);
+    }
     public DiscoveryResult announce(ThingAnnouncement a) { return corePost("internal/core/things/announce", a, DiscoveryResult.class); }
     public String things() { return coreString("internal/core/things"); }
     public String thing(String id) {

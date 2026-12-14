@@ -16,4 +16,6 @@ public class ApiException extends RuntimeException {
     public static ApiException undeclaredProperty(String msg) { return new ApiException(422, "UNDECLARED_PROPERTY", msg); }
     public static ApiException notFound(String msg) { return new ApiException(404, "NOT_FOUND", msg); }
     public static ApiException conflict(String msg) { return new ApiException(409, "INVALID_STATE", msg); }
+    public static ApiException invalidThreshold(String msg) { return new ApiException(400, "INVALID_THRESHOLD", msg); }
+    public static ApiException unavailable(String msg) { return new ApiException(503, "SERVICE_UNAVAILABLE", msg); }
 }

@@ -767,5 +767,579 @@
         "fn-td-validate"
       ]
     ]
+  },
+  {
+    "id": "tab-control",
+    "type": "tab",
+    "label": "Smart Museum - pont de commandes HITL (P2)",
+    "disabled": false,
+    "info": "Commandes APPROUVEES PAR UN HUMAIN (file du middleware) -> MQTT museum/v1/{zone}/{device}/cmd (QoS 1).\nAcquittements museum/v1/+/+/ack -> POST /api/control/commands/{id}/ack.\nJeton dedie : variable d'environnement CONTROL_SERVICE_TOKEN (jamais le jeton d'ingestion, jamais dans ce fichier).\nCe flux ne decide rien : il ne transporte que des commandes deja validees et revalidees par le middleware."
+  },
+  {
+    "id": "c-ctl1",
+    "type": "comment",
+    "z": "tab-control",
+    "name": "Releve de la file (toutes les 5 s, CONTROL_POLL_SECONDS) -> publication .../cmd -> POST .../dispatched",
+    "info": "",
+    "x": 420,
+    "y": 40,
+    "wires": []
+  },
+  {
+    "id": "inj-control-poll",
+    "type": "inject",
+    "z": "tab-control",
+    "name": "toutes les 5 s",
+    "props": [],
+    "repeat": "5",
+    "crontab": "",
+    "once": true,
+    "onceDelay": "10",
+    "topic": "",
+    "x": 130,
+    "y": 100,
+    "wires": [
+      [
+        "fn-control-poll"
+      ]
+    ]
+  },
+  {
+    "id": "fn-control-poll",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Preparer le releve",
+    "func": "// Releve periodique de la file de commandes approuvees (outbox du middleware).\n// L'injection bat toutes les 5 s ; CONTROL_POLL_SECONDS (>= 5, 5 par defaut) espace les releves.\nconst token = env.get('CONTROL_SERVICE_TOKEN');\nconst base = env.get('BACKEND_URL');\nif (!token || !base) {\n    node.status({ fill: 'grey', shape: 'ring', text: 'pont inactif : CONTROL_SERVICE_TOKEN ou BACKEND_URL absent' });\n    return null;\n}\nconst every = Math.max(5, parseInt(env.get('CONTROL_POLL_SECONDS') || '5', 10) || 5) * 1000;\nconst now = Date.now();\nconst last = context.get('lastPoll') || 0;\nif (now - last < every - 500) return null;\ncontext.set('lastPoll', now);\nmsg.method = 'GET';\nmsg.url = base.replace(/\\/+$/, '') + '/api/control/commands/pending';\nmsg.headers = { 'Content-Type': 'application/json', 'X-Control-Token': env.get('CONTROL_SERVICE_TOKEN') };\nmsg.payload = '';\nmsg.stage = 'pending';\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 100,
+    "wires": [
+      [
+        "http-control-pending"
+      ]
+    ]
+  },
+  {
+    "id": "http-control-pending",
+    "type": "http request",
+    "z": "tab-control",
+    "name": "GET /api/control/commands/pending",
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 590,
+    "y": 100,
+    "wires": [
+      [
+        "fn-control-split"
+      ]
+    ]
+  },
+  {
+    "id": "fn-control-split",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Commandes a publier",
+    "func": "// Reponse de GET /api/control/commands/pending.\n// Sorties : 1 = publication MQTT .../cmd (QoS 1), 2 = POST .../dispatched, 3 = rejet (journal), 4 = alerte 401.\nconst ID = /^[A-Za-z0-9._-]{1,64}$/;\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\nconst ACTIONS = ['setTargetTemperature', 'setMode'];\nconst code = msg.statusCode;\nif (code === 401) {\n    msg.reason = 'JETON_CONTROLE_REFUSE_401';\n    msg.detail = 'verifier CONTROL_SERVICE_TOKEN (Node-RED) = CONTROL_SERVICE_TOKEN (middleware)';\n    msg.raw = '';\n    node.status({ fill: 'red', shape: 'dot', text: '401 jeton de controle refuse' });\n    return [null, null, null, msg];\n}\nif (code !== 200) {           // 5xx, 0 (reseau) ou autre : le prochain releve reessaie, rien n'est perdu\n    node.status({ fill: 'orange', shape: 'ring', text: 'file indisponible : ' + (code || msg.networkError || 'reseau') });\n    return [null, null, null, null];\n}\nlet list;\ntry {\n    list = JSON.parse(msg.payload);\n} catch (e) {\n    msg.reason = 'REPONSE_INVALIDE'; msg.detail = e.message; msg.raw = String(msg.payload).slice(0, 500);\n    return [null, null, msg, null];\n}\nif (!Array.isArray(list)) {\n    msg.reason = 'REPONSE_INVALIDE'; msg.detail = 'tableau attendu'; msg.raw = String(msg.payload).slice(0, 500);\n    return [null, null, msg, null];\n}\nconst base = env.get('BACKEND_URL').replace(/\\/+$/, '');\nconst publish = [], dispatched = [], rejected = [];\nfor (const c of list.slice(0, 50)) {\n    const ok = c && typeof c === 'object' && UUID.test(String(c.commandId)) && ID.test(String(c.deviceId))\n        && ID.test(String(c.zoneId)) && ACTIONS.includes(c.action) && c.input !== undefined\n        && !Number.isNaN(Date.parse(c.issuedAt)) && !Number.isNaN(Date.parse(c.expiresAt));\n    if (!ok) {\n        rejected.push({ reason: 'COMMANDE_INVALIDE', detail: 'commande mal formee ignoree', raw: JSON.stringify(c).slice(0, 500) });\n        continue;\n    }\n    if (Date.parse(c.expiresAt) <= Date.now()) {\n        rejected.push({ reason: 'COMMANDE_EXPIREE', detail: c.commandId, raw: JSON.stringify(c).slice(0, 500) });\n        continue;\n    }\n    publish.push({\n        topic: 'museum/v1/' + c.zoneId + '/' + c.deviceId + '/cmd',\n        qos: 1,\n        retain: false,\n        payload: JSON.stringify({ commandId: c.commandId, action: c.action, input: c.input, issuedAt: c.issuedAt, expiresAt: c.expiresAt }),\n    });\n    dispatched.push({\n        method: 'POST',\n        url: base + '/api/control/commands/' + c.commandId + '/dispatched',\n        headers: { 'Content-Type': 'application/json', 'X-Control-Token': env.get('CONTROL_SERVICE_TOKEN') },\n        payload: JSON.stringify({ deviceId: c.deviceId, zoneId: c.zoneId }),\n        command: c,\n        stage: 'dispatched',\n    });\n}\nnode.status({ fill: 'green', shape: 'dot', text: publish.length + ' commande(s) publiee(s)' });\nreturn [publish, dispatched, rejected, null];",
+    "outputs": 4,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 860,
+    "y": 100,
+    "wires": [
+      [
+        "mqtt-cmd-out",
+        "debug-cmd"
+      ],
+      [
+        "fn-control-keep-dispatched"
+      ],
+      [
+        "fn-control-reject"
+      ],
+      [
+        "fn-control-alert"
+      ]
+    ]
+  },
+  {
+    "id": "mqtt-cmd-out",
+    "type": "mqtt out",
+    "z": "tab-control",
+    "name": "commande .../cmd (QoS 1)",
+    "topic": "",
+    "qos": "1",
+    "retain": "false",
+    "respTopic": "",
+    "contentType": "",
+    "userProps": "",
+    "correl": "",
+    "expiry": "",
+    "broker": "broker",
+    "x": 1130,
+    "y": 60,
+    "wires": []
+  },
+  {
+    "id": "debug-cmd",
+    "type": "debug",
+    "z": "tab-control",
+    "name": "commande publiee",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 1110,
+    "y": 20,
+    "wires": []
+  },
+  {
+    "id": "fn-control-keep-dispatched",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Garder le corps",
+    "func": "// Garde le corps de la requete pour un eventuel nouvel essai (la reponse HTTP remplace msg.payload).\nmsg.body = msg.payload;\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 1110,
+    "y": 140,
+    "wires": [
+      [
+        "http-control-dispatched"
+      ]
+    ]
+  },
+  {
+    "id": "http-control-dispatched",
+    "type": "http request",
+    "z": "tab-control",
+    "name": "POST .../dispatched",
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 1350,
+    "y": 140,
+    "wires": [
+      [
+        "fn-control-route"
+      ]
+    ]
+  },
+  {
+    "id": "c-ctl2",
+    "type": "comment",
+    "z": "tab-control",
+    "name": "Acquittements des actionneurs museum/v1/+/+/ack -> POST .../ack",
+    "info": "",
+    "x": 300,
+    "y": 240,
+    "wires": []
+  },
+  {
+    "id": "mqtt-ack",
+    "type": "mqtt in",
+    "z": "tab-control",
+    "name": "acquittements",
+    "topic": "museum/v1/+/+/ack",
+    "qos": "1",
+    "datatype": "utf8",
+    "broker": "broker",
+    "nl": false,
+    "rap": true,
+    "rh": 0,
+    "inputs": 0,
+    "x": 130,
+    "y": 300,
+    "wires": [
+      [
+        "fn-ack-validate"
+      ]
+    ]
+  },
+  {
+    "id": "fn-ack-validate",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Valider l'acquittement",
+    "func": "// Acquittement d'un actionneur (museum/v1/{zone}/{device}/ack) -> POST /api/control/commands/{id}/ack.\n// Sortie 1 = a envoyer, sortie 2 = rejete (journal). L'appareil est celui du topic (ACL Mosquitto %u).\nconst ID = /^[A-Za-z0-9._-]{1,64}$/;\nconst UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\nconst STATUSES = ['ACCEPTED', 'REJECTED', 'DONE'];\nfunction reject(reason, detail) {\n    msg.reason = reason;\n    msg.detail = detail;\n    msg.raw = typeof msg.payload === 'string' ? msg.payload.slice(0, 500) : JSON.stringify(msg.payload).slice(0, 500);\n    node.status({ fill: 'yellow', shape: 'ring', text: reason });\n    return [null, msg];\n}\nconst token = env.get('CONTROL_SERVICE_TOKEN');\nconst base = env.get('BACKEND_URL');\nif (!token || !base) {\n    node.error('CONTROL_SERVICE_TOKEN ou BACKEND_URL absent : acquittement non relaye');\n    return reject('JETON_CONTROLE_ABSENT', 'configuration du pont incomplete');\n}\nconst parts = String(msg.topic || '').split('/');\nif (parts.length !== 5 || parts[0] !== 'museum' || parts[1] !== 'v1' || parts[4] !== 'ack' || !ID.test(parts[2]) || !ID.test(parts[3])) {\n    return reject('TOPIC_INVALIDE', String(msg.topic));\n}\nif (typeof msg.payload === 'string' && msg.payload.length > 4096) return reject('ACK_TROP_GRAND', 'plus de 4096 caracteres');\nlet a;\ntry {\n    a = JSON.parse(msg.payload);\n} catch (e) {\n    return reject('JSON_INVALIDE', e.message);\n}\nif (a === null || typeof a !== 'object' || Array.isArray(a)) return reject('SCHEMA_INVALIDE', 'objet JSON attendu');\nif (!UUID.test(String(a.commandId))) return reject('SCHEMA_INVALIDE', 'commandId doit etre un UUID');\nif (!STATUSES.includes(a.status)) return reject('SCHEMA_INVALIDE', 'status doit valoir ACCEPTED, REJECTED ou DONE');\nif (a.deviceId !== undefined && a.deviceId !== parts[3]) return reject('TOPIC_INCOHERENT', 'deviceId different du topic');\nif (a.reason !== undefined && (typeof a.reason !== 'string' || a.reason.length > 500)) return reject('SCHEMA_INVALIDE', 'reason : texte de 500 caracteres au plus');\nif (a.appliedAt !== undefined && Number.isNaN(Date.parse(a.appliedAt))) return reject('SCHEMA_INVALIDE', 'appliedAt doit etre une date ISO 8601');\nconst body = { deviceId: parts[3], zoneId: parts[2], status: a.status };\nif (a.reason) body.reason = a.reason;\nif (a.appliedAt) body.appliedAt = a.appliedAt;\nmsg.ack = { commandId: a.commandId, ...body };\nmsg.method = 'POST';\nmsg.url = base.replace(/\\/+$/, '') + '/api/control/commands/' + a.commandId + '/ack';\nmsg.headers = { 'Content-Type': 'application/json', 'X-Control-Token': env.get('CONTROL_SERVICE_TOKEN') };\nmsg.payload = JSON.stringify(body);\nmsg.body = msg.payload;\nmsg.stage = 'ack';\nnode.status({ fill: 'blue', shape: 'dot', text: a.status + ' ' + a.commandId.slice(0, 8) });\nreturn [msg, null];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 360,
+    "y": 300,
+    "wires": [
+      [
+        "http-control-ack"
+      ],
+      [
+        "fn-control-reject"
+      ]
+    ]
+  },
+  {
+    "id": "http-control-ack",
+    "type": "http request",
+    "z": "tab-control",
+    "name": "POST .../ack",
+    "method": "use",
+    "ret": "txt",
+    "paytoqs": "ignore",
+    "url": "",
+    "tls": "",
+    "persist": false,
+    "proxy": "",
+    "insecureHTTPParser": false,
+    "authType": "",
+    "senderr": false,
+    "headers": [],
+    "x": 600,
+    "y": 300,
+    "wires": [
+      [
+        "fn-control-route"
+      ]
+    ]
+  },
+  {
+    "id": "fn-control-route",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Aiguiller la reponse (controle)",
+    "func": "// Reponse de POST .../dispatched ou .../ack. Sorties : 1 = succes, 2 = rejet definitif, 3 = a reessayer, 4 = alerte 401.\nconst code = msg.statusCode;\nconst label = (msg.stage || '?') + ' ' + ((msg.command && msg.command.commandId) || (msg.ack && msg.ack.commandId) || '?');\nif (code === 200 || code === 204) {\n    node.status({ fill: 'green', shape: 'dot', text: code + ' ' + label });\n    return [msg, null, null, null];\n}\nif (code === 400 || code === 404 || code === 409 || code === 422) {   // refus metier (expiree, inconnue, etat) : pas de nouvel essai\n    msg.reason = 'REFUSE_PAR_MIDDLEWARE_' + code;\n    msg.detail = label + ' : ' + String(msg.payload).slice(0, 300);\n    msg.raw = JSON.stringify(msg.command || msg.ack || {}).slice(0, 500);\n    node.status({ fill: 'yellow', shape: 'ring', text: code + ' ' + label });\n    return [null, msg, null, null];\n}\nif (code === 401) {\n    msg.reason = 'JETON_CONTROLE_REFUSE_401';\n    msg.detail = 'verifier CONTROL_SERVICE_TOKEN';\n    msg.raw = '';\n    node.status({ fill: 'red', shape: 'dot', text: '401 jeton de controle refuse' });\n    return [null, null, null, msg];\n}\nmsg.retryReason = code ? ('HTTP ' + code) : ('reseau : ' + (msg.networkError || 'pas de reponse'));\nnode.status({ fill: 'orange', shape: 'ring', text: msg.retryReason });\nreturn [null, null, msg, null];",
+    "outputs": 4,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 880,
+    "y": 300,
+    "wires": [
+      [
+        "debug-control-ok"
+      ],
+      [
+        "fn-control-reject"
+      ],
+      [
+        "fn-control-retry"
+      ],
+      [
+        "fn-control-alert"
+      ]
+    ]
+  },
+  {
+    "id": "debug-control-ok",
+    "type": "debug",
+    "z": "tab-control",
+    "name": "dispatched / ack enregistre",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 1150,
+    "y": 260,
+    "wires": []
+  },
+  {
+    "id": "fn-control-retry",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Nouvel essai (controle)",
+    "func": "// Nouvel essai (5xx, reseau) : meme corps, attente croissante, abandon apres CONTROL_MAX_ATTEMPTS (10 par defaut).\nconst max = parseInt(env.get('CONTROL_MAX_ATTEMPTS') || '10', 10);\nmsg.attempt = (msg.attempt || 0) + 1;\nif (msg.attempt > max) {\n    msg.reason = 'ABANDON_APRES_' + max + '_ESSAIS';\n    msg.detail = (msg.stage || '?') + ' : ' + msg.retryReason;\n    msg.raw = JSON.stringify(msg.command || msg.ack || {}).slice(0, 500);\n    return [null, msg];\n}\nmsg.delay = Math.min(1000 * Math.pow(2, msg.attempt), 30000);\nmsg.payload = msg.body;\nmsg.headers = { 'Content-Type': 'application/json', 'X-Control-Token': env.get('CONTROL_SERVICE_TOKEN') };\ndelete msg.statusCode; delete msg.responseUrl; delete msg.networkError; delete msg.error;\nnode.status({ fill: 'orange', shape: 'ring', text: 'essai ' + msg.attempt + ' dans ' + (msg.delay / 1000) + ' s' });\nreturn [msg, null];",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 880,
+    "y": 400,
+    "wires": [
+      [
+        "fn-control-retry-switch"
+      ],
+      [
+        "fn-control-reject"
+      ]
+    ]
+  },
+  {
+    "id": "fn-control-retry-switch",
+    "type": "switch",
+    "z": "tab-control",
+    "name": "vers dispatched ou ack",
+    "property": "stage",
+    "propertyType": "msg",
+    "rules": [
+      {
+        "t": "eq",
+        "v": "dispatched",
+        "vt": "str"
+      },
+      {
+        "t": "eq",
+        "v": "ack",
+        "vt": "str"
+      }
+    ],
+    "checkall": "false",
+    "repair": false,
+    "outputs": 2,
+    "x": 1130,
+    "y": 400,
+    "wires": [
+      [
+        "delay-control-dispatched"
+      ],
+      [
+        "delay-control-ack"
+      ]
+    ]
+  },
+  {
+    "id": "delay-control-dispatched",
+    "type": "delay",
+    "z": "tab-control",
+    "name": "attente (dispatched)",
+    "pauseType": "delayv",
+    "timeout": "5",
+    "timeoutUnits": "seconds",
+    "rate": "1",
+    "nbRateUnits": "1",
+    "rateUnits": "second",
+    "randomFirst": "1",
+    "randomLast": "5",
+    "randomUnits": "seconds",
+    "drop": false,
+    "allowrate": false,
+    "outputs": 1,
+    "x": 1370,
+    "y": 380,
+    "wires": [
+      [
+        "http-control-dispatched"
+      ]
+    ]
+  },
+  {
+    "id": "delay-control-ack",
+    "type": "delay",
+    "z": "tab-control",
+    "name": "attente (ack)",
+    "pauseType": "delayv",
+    "timeout": "5",
+    "timeoutUnits": "seconds",
+    "rate": "1",
+    "nbRateUnits": "1",
+    "rateUnits": "second",
+    "randomFirst": "1",
+    "randomLast": "5",
+    "randomUnits": "seconds",
+    "drop": false,
+    "allowrate": false,
+    "outputs": 1,
+    "x": 1370,
+    "y": 440,
+    "wires": [
+      [
+        "http-control-ack"
+      ]
+    ]
+  },
+  {
+    "id": "catch-control",
+    "type": "catch",
+    "z": "tab-control",
+    "name": "erreur reseau (controle)",
+    "scope": [
+      "http-control-pending",
+      "http-control-dispatched",
+      "http-control-ack"
+    ],
+    "uncaught": false,
+    "x": 150,
+    "y": 400,
+    "wires": [
+      [
+        "fn-control-network-error"
+      ]
+    ]
+  },
+  {
+    "id": "fn-control-network-error",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Marquer erreur reseau (controle)",
+    "func": "msg.statusCode = 0;\nmsg.networkError = (msg.error && msg.error.message) || 'pas de reponse';\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 400,
+    "y": 400,
+    "wires": [
+      [
+        "fn-control-network-switch"
+      ]
+    ]
+  },
+  {
+    "id": "fn-control-network-switch",
+    "type": "switch",
+    "z": "tab-control",
+    "name": "releve ou rappel",
+    "property": "stage",
+    "propertyType": "msg",
+    "rules": [
+      {
+        "t": "eq",
+        "v": "pending",
+        "vt": "str"
+      },
+      {
+        "t": "else"
+      }
+    ],
+    "checkall": "false",
+    "repair": false,
+    "outputs": 2,
+    "x": 640,
+    "y": 400,
+    "wires": [
+      [
+        "fn-control-split"
+      ],
+      [
+        "fn-control-route"
+      ]
+    ]
+  },
+  {
+    "id": "c-ctl3",
+    "type": "comment",
+    "z": "tab-control",
+    "name": "Journal des rejets du pont (meme fichier que l'ingestion)",
+    "info": "",
+    "x": 300,
+    "y": 500,
+    "wires": []
+  },
+  {
+    "id": "fn-control-reject",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Formater le rejet (controle)",
+    "func": "const line = {\n    rejectedAt: new Date().toISOString(),\n    reason: msg.reason,\n    detail: msg.detail,\n    topic: msg.topic,\n    raw: msg.raw\n};\nmsg.payload = line;\nmsg.filename = env.get('REJECTED_LOG_FILE') || '/data/logs/rejected.jsonl';\nnode.warn(line.reason + ' : ' + (line.detail || ''));\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 340,
+    "y": 560,
+    "wires": [
+      [
+        "file-control-rejected",
+        "debug-control-rejected"
+      ]
+    ]
+  },
+  {
+    "id": "file-control-rejected",
+    "type": "file",
+    "z": "tab-control",
+    "name": "rejected.jsonl",
+    "filename": "filename",
+    "filenameType": "msg",
+    "appendNewline": true,
+    "createDir": true,
+    "overwriteFile": "false",
+    "encoding": "utf8",
+    "x": 600,
+    "y": 540,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "debug-control-rejected",
+    "type": "debug",
+    "z": "tab-control",
+    "name": "rejets du pont",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "true",
+    "targetType": "full",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 600,
+    "y": 580,
+    "wires": []
+  },
+  {
+    "id": "fn-control-alert",
+    "type": "function",
+    "z": "tab-control",
+    "name": "Alerte configuration (401, controle)",
+    "func": "node.error('Jeton de controle refuse (401) : verifier CONTROL_SERVICE_TOKEN', msg);\nreturn msg;",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 880,
+    "y": 500,
+    "wires": [
+      [
+        "fn-control-reject"
+      ]
+    ]
   }
 ]

@@ -68,9 +68,10 @@ class Bme280Sensor:
             pass
 
 
-def open_sensor(cfg: Config) -> Sensor:
+def open_sensor(cfg: Config, environment=None) -> Sensor:
     if cfg.sensor.type == "bme280":
         return Bme280Sensor(cfg.sensor.i2c_bus, cfg.sensor.i2c_address)
     from .simulator import SimulatedSensor  # tâche A8
 
-    return SimulatedSensor()
+    # environment : climatisation et scénario simulés (actuator.ClimateEnvironment), sinon None.
+    return SimulatedSensor(environment=environment)

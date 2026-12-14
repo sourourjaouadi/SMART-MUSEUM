@@ -31,6 +31,10 @@ services:
       BACKEND_URL: ${BACKEND_URL:-https://api.smartmuseum.test}
       INGEST_SERVICE_TOKEN: ${INGEST_SERVICE_TOKEN:?definir INGEST_SERVICE_TOKEN dans .env (meme valeur que le middleware)}
       INGEST_MAX_ATTEMPTS: ${INGEST_MAX_ATTEMPTS:-30}
+      # Pont de commandes HITL (onglet Controle) : inactif tant que CONTROL_SERVICE_TOKEN est vide.
+      CONTROL_SERVICE_TOKEN: ${CONTROL_SERVICE_TOKEN:-}
+      CONTROL_POLL_SECONDS: ${CONTROL_POLL_SECONDS:-5}
+      CONTROL_MAX_ATTEMPTS: ${CONTROL_MAX_ATTEMPTS:-10}
       REJECTED_LOG_FILE: /data/logs/rejected.jsonl
       # Autorite qui a signe le certificat HTTPS local de l'API (certificat PUBLIC, jamais la cle).
       NODE_EXTRA_CA_CERTS: /certs/api-ca.pem
