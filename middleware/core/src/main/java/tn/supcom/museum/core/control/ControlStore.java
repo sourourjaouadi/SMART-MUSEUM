@@ -48,6 +48,9 @@ public interface ControlStore {
      */
     Optional<ActionProposal> replace(ActionProposal updated, String expectedState, long expectedVersion);
 
+    /** Propositions creees dans [from, to[, les plus anciennes d'abord (metriques HITL). */
+    List<ActionProposal> createdBetween(java.time.Instant from, java.time.Instant to, int limit);
+
     void insertCommands(List<ControlCommand> commands);
 
     Optional<ControlCommand> findCommand(String commandId);

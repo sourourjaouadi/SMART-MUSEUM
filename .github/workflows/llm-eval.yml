@@ -1,0 +1,134 @@
+name: LLM evaluation
+
+# Quality gate of the conservation assistant (Phase 5, LLMOps).
+# - Pull requests that touch prompts, guides, the AI/MCP code, the control layer or the eval itself:
+#   offline evaluation (mock mode, deterministic, no model, no secret), report uploaded as an artifact.
+# - Manual run (workflow_dispatch): live evaluation against the configured provider, in the protected
+#   GitHub environment "llm-eval" with its secret AI_API_KEY (never printed). It consumes tokens: run it
+#   rarely, deliberately.
+# The offline evaluation also runs inside "mvn verify" (middleware-ci.yml); deploy.yml is unchanged.
+on:
+  pull_request:
+    paths:
+      - "middleware/api/src/main/resources/prompts/**"
+      - "middleware/api/src/main/resources/guides/**"
+      - "middleware/api/src/main/java/tn/supcom/museum/api/ai/**"
+      - "middleware/api/src/main/java/tn/supcom/museum/api/mcp/**"
+      - "middleware/api/src/main/java/tn/supcom/museum/api/rest/ActionResource.java"
+      - "middleware/core/src/main/java/tn/supcom/museum/core/control/**"
+      - "middleware/contracts/src/main/java/tn/supcom/museum/core/model/**"
+      - "middleware/api/src/test/resources/eval/**"
+      - "middleware/api/src/test/java/tn/supcom/museum/api/ai/AssistantEval*.java"
+      - ".github/workflows/llm-eval.yml"
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "AI_MODE of the live evaluation"
+        type: choice
+        options: [gemini, openai]
+        default: gemini
+      model:
+        description: "AI_MODEL (empty: provider default, gemini-2.5-flash for gemini)"
+        type: string
+        required: false
+      base_url:
+        description: "AI_BASE_URL (required for openai-compatible providers; empty for gemini)"
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # Reprises sur HTTP 429/503 de Maven Central (memes reglages que deployment/build-linux.sh) ;
+  # Maven 3.9 lit MAVEN_ARGS.
+  MAVEN_ARGS: >-
+    -ntp -Daether.connector.http.retryHandler.count=5 -Daether.transport.http.retryHandler.count=8
+    -Daether.transport.http.retryHandler.interval=10000 -Daether.transport.http.retryHandler.serviceUnavailable=429,503
+
+concurrency:
+  group: llm-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-eval:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          # Cle propre a ce workflow : la cle par defaut (hash de tous les pom.xml) est partagee avec
+          # frontend-ci.yml, qui enregistre un cache sans les dependances du middleware (LangChain4j).
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/llm-eval.yml
+
+      - name: Offline evaluation (mock mode)
+        run: >-
+          mvn -B -f middleware/pom.xml -pl api -am test
+          -Dtest='AssistantEvalTest' -Dsurefire.failIfNoSpecifiedTests=false
+
+      - name: Upload evaluation report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-eval-offline-${{ github.sha }}
+          path: middleware/api/target/eval/
+          if-no-files-found: warn
+          retention-days: 14
+
+  live-eval:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: llm-eval
+    env:
+      AI_EVAL_LIVE: "true"
+      AI_MODE: ${{ inputs.provider }}
+      AI_MODEL: ${{ inputs.model }}
+      AI_BASE_URL: ${{ inputs.base_url }}
+      AI_API_KEY: ${{ secrets.AI_API_KEY }}
+    steps:
+      - name: Check the provider secret
+        run: |
+          if [ -z "$AI_API_KEY" ]; then
+            echo "::error::Secret AI_API_KEY is missing in the llm-eval environment."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          # Cle propre a ce workflow : la cle par defaut (hash de tous les pom.xml) est partagee avec
+          # frontend-ci.yml, qui enregistre un cache sans les dependances du middleware (LangChain4j).
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/llm-eval.yml
+
+      - name: Live evaluation
+        run: >-
+          mvn -B -f middleware/pom.xml -pl api -am test
+          -Dtest='AssistantEvalTest#liveEvaluationMeetsTheLiveBaseline' -Dsurefire.failIfNoSpecifiedTests=false
+
+      - name: Upload evaluation report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-eval-live-${{ github.run_id }}
+          path: middleware/api/target/eval/
+          if-no-files-found: warn
+          retention-days: 30

@@ -173,6 +173,34 @@ public class GuidanceIndex {
         return c;
     }
 
+    private static volatile String corpusHash;
+
+    /**
+     * Empreinte SHA-256 du corpus de guides approuves (chemin et contenu de chaque fichier, dans l'ordre de
+     * {@link #GUIDES}) : un changement de guide change l'empreinte enregistree avec chaque execution.
+     */
+    public static String corpusHash() {
+        String h = corpusHash;
+        if (h == null) {
+            try {
+                java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+                for (String path : GUIDES) {
+                    digest.update(path.getBytes(StandardCharsets.UTF_8));
+                    digest.update((byte) 0);
+                    try (InputStream in = GuidanceIndex.class.getClassLoader().getResourceAsStream(path)) {
+                        if (in != null) digest.update(in.readAllBytes());
+                    }
+                    digest.update((byte) 0);
+                }
+                h = java.util.HexFormat.of().formatHex(digest.digest());
+            } catch (IOException | java.security.NoSuchAlgorithmException e) {
+                h = "unavailable";
+            }
+            corpusHash = h;
+        }
+        return h;
+    }
+
     static List<Chunk> load() {
         List<Chunk> out = new ArrayList<>();
         for (String path : GUIDES) {

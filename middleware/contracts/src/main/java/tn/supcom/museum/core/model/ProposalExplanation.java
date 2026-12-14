@@ -13,12 +13,19 @@ import java.util.List;
 public class ProposalExplanation {
     public String text;
     public List<String> sources = new ArrayList<>();
+    /** Execution (ai_runs) qui a produit l'explication : relie un rejet HITL a cette explication. */
+    public String runId;
 
     public ProposalExplanation() {
     }
 
     public ProposalExplanation(String text, List<String> sources) {
+        this(text, sources, null);
+    }
+
+    public ProposalExplanation(String text, List<String> sources, String runId) {
         this.text = text;
         this.sources = sources == null ? new ArrayList<>() : new ArrayList<>(sources);
+        this.runId = runId;
     }
 }

@@ -97,8 +97,55 @@ public class AiConfig {
     public String embeddingModel() { return value("AI_EMBEDDING_MODEL"); }
     public String mcpServerUrl() { return value("MCP_SERVER_URL"); }
 
+    /** Version du prompt de l'assistant (AI_PROMPT_VERSION, par exemple 2 ou v2) ; null = la plus recente. */
+    public String promptVersion() { return value("AI_PROMPT_VERSION"); }
+
+    /** Prix facultatif par million de jetons d'entree (AI_PRICE_INPUT_PER_MTOK) ; empty = aucun cout affiche. */
+    public Optional<Double> priceInputPerMTok() { return price("AI_PRICE_INPUT_PER_MTOK"); }
+
+    /** Prix facultatif par million de jetons de sortie (AI_PRICE_OUTPUT_PER_MTOK). */
+    public Optional<Double> priceOutputPerMTok() { return price("AI_PRICE_OUTPUT_PER_MTOK"); }
+
+    /** Duree de conservation des executions et des retours dans MongoDB (AI_RUNS_TTL_DAYS, 1 a 365, 30 par defaut). */
+    public int runsTtlDays() {
+        String v = value("AI_RUNS_TTL_DAYS");
+        if (v == null) return 30;
+        try {
+            int days = Integer.parseInt(v);
+            return days >= 1 && days <= 365 ? days : -1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private Optional<Double> price(String name) {
+        String v = value(name);
+        if (v == null) return Optional.empty();
+        try {
+            double d = Double.parseDouble(v);
+            return Double.isFinite(d) && d >= 0 && d <= 10_000 ? Optional.of(d) : Optional.of(-1.0);
+        } catch (NumberFormatException e) {
+            return Optional.of(-1.0);
+        }
+    }
+
+    /** Problemes de configuration LLMOps, communs a tous les modes (mock compris). */
+    private Optional<String> opsProblem() {
+        try {
+            PromptRegistry.instance().select(PromptRegistry.ASSISTANT, promptVersion());
+        } catch (IllegalArgumentException e) {
+            return Optional.of("AI_PROMPT_VERSION must name an existing assistant prompt version");
+        }
+        if (priceInputPerMTok().orElse(0.0) < 0 || priceOutputPerMTok().orElse(0.0) < 0)
+            return Optional.of("AI_PRICE_INPUT_PER_MTOK and AI_PRICE_OUTPUT_PER_MTOK must be numbers between 0 and 10000");
+        if (runsTtlDays() < 0) return Optional.of("AI_RUNS_TTL_DAYS must be an integer between 1 and 365");
+        return Optional.empty();
+    }
+
     /** Raison pour laquelle le mode demande ne peut pas fonctionner, ou empty. */
     public Optional<String> problem() {
+        Optional<String> ops = opsProblem();
+        if (ops.isPresent()) return ops;
         Optional<Mode> mode = mode();
         if (mode.isEmpty()) return Optional.of("AI_MODE must be mock, ollama, openai or gemini");
         if (mode.get() == Mode.MOCK) return Optional.empty();
@@ -152,7 +199,17 @@ public class AiConfig {
                 + ", baseUrl=" + urlOrigin(effectiveBaseUrl())
                 + ", embeddingModel=" + nullToDash(embeddingModel()) + ", mcpServerUrl=" + urlOrigin(mcpServerUrl())
                 + ", temperature=" + TEMPERATURE + ", maxOutputTokens=" + MAX_OUTPUT_TOKENS
+                + ", prompt=" + promptReference()
                 + ", apiKey=" + (apiKey() == null ? "unset" : "set");
+    }
+
+    private String promptReference() {
+        try {
+            PromptRegistry.Prompt p = PromptRegistry.instance().select(PromptRegistry.ASSISTANT, promptVersion());
+            return p.reference() + "/" + p.sha256().substring(0, 12);
+        } catch (IllegalArgumentException e) {
+            return "invalid";
+        }
     }
 
     @Override

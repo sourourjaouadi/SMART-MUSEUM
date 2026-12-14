@@ -26,7 +26,9 @@ import tn.supcom.museum.iam.security.UserAuthenticated;
 import java.util.List;
 
 /**
- * {@code POST /api/ai/chat} : assistant de conservation (aide a la decision, lecture seule).
+ * {@code POST /api/ai/chat} : assistant de conservation (aide a la decision ; il peut seulement demander une
+ * proposition, qu'un humain valide). Aussi : retours ({@code POST /api/ai/feedback}) et indicateurs ADMIN
+ * ({@code GET /api/ai/ops/metrics}).
  * Le JWT de l'utilisateur est transmis au serveur MCP, qui le revalide pour chaque outil.
  */
 @Path("/ai")
@@ -34,6 +36,9 @@ import java.util.List;
 @UserAuthenticated
 public class AiChatResource {
     @Inject AiChatService assistant;
+    @Inject AiFeedbackService feedback;
+    @Inject AiOpsService ops;
+    @Inject tn.supcom.museum.api.service.ApiAuthorizationService authorization;
 
     @POST
     @Path("/chat")
@@ -45,6 +50,27 @@ public class AiChatResource {
         String token = authorization == null || authorization.length() <= 7 ? "" : authorization.substring(7).strip();
         return assistant.chat((AuthenticatedUser) security.getUserPrincipal(), token, request,
                 headers.getHeaderString("Idempotency-Key"));
+    }
+
+    /** Retour (pouce haut ou bas) de l'auteur d'une reponse ou d'une explication. */
+    @POST
+    @Path("/feedback")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public AiFeedbackService.FeedbackReceipt feedback(AiFeedbackService.FeedbackRequest request,
+                                                      @Context SecurityContext security) {
+        return feedback.submit((AuthenticatedUser) security.getUserPrincipal(), request);
+    }
+
+    /** Indicateurs LLMOps et HITL agreges (ADMIN). Periode par defaut : 7 jours ; maximum 92 jours. */
+    @GET
+    @Path("/ops/metrics")
+    @Produces(MediaType.APPLICATION_JSON)
+    public AiOpsService.Metrics metrics(@jakarta.ws.rs.QueryParam("from") String from,
+                                        @jakarta.ws.rs.QueryParam("to") String to,
+                                        @Context SecurityContext security) {
+        authorization.requireAdmin((AuthenticatedUser) security.getUserPrincipal());
+        return ops.metrics(from, to);
     }
 
     @GET

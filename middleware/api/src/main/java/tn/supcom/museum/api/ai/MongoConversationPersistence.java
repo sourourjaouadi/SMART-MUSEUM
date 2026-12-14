@@ -45,6 +45,7 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
 
     private volatile MongoClient client;
     private volatile MongoCollection<Document> conversations;
+    private volatile MongoDatabase database;
 
     public MongoConversationPersistence() {
     }
@@ -54,7 +55,8 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
                 || collectionName == null || collectionName.isBlank())
             throw new IllegalArgumentException("Mongo client, database and collection are required.");
         this.client = client;
-        this.conversations = client.getDatabase(databaseName).getCollection(collectionName);
+        this.database = client.getDatabase(databaseName);
+        this.conversations = database.getCollection(collectionName);
         if (createIndexes) createIndexes(this.conversations);
     }
 
@@ -283,6 +285,12 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
         if (existing != null) existing.close();
     }
 
+    /** Base de l'API (meme client et memes reglages) pour les executions de l'assistant (LLMOps). */
+    MongoDatabase database() {
+        collection();
+        return database;
+    }
+
     private MongoCollection<Document> collection() {
         MongoCollection<Document> current = conversations;
         if (current != null) return current;
@@ -315,6 +323,7 @@ public class MongoConversationPersistence implements ConversationStore.Persisten
             MongoCollection<Document> collection = database.getCollection(COLLECTION);
             createIndexes(collection);
             client = createdClient;
+            this.database = database;
             conversations = collection;
         } catch (ConversationStore.StorageException e) {
             if (createdClient != null) createdClient.close();

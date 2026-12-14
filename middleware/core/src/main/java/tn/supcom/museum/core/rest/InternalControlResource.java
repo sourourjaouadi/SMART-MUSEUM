@@ -49,6 +49,16 @@ public class InternalControlResource {
         return control.list(zoneId, state);
     }
 
+    /** Indicateurs HITL sur [from, to[ (dates ISO 8601). */
+    @GET @Path("/metrics")
+    public tn.supcom.museum.core.model.HitlMetrics metrics(@QueryParam("from") String from, @QueryParam("to") String to) {
+        try {
+            return control.metrics(java.time.Instant.parse(from), java.time.Instant.parse(to));
+        } catch (java.time.DateTimeException | NullPointerException e) {
+            throw tn.supcom.museum.core.error.ApiException.badRequest("from et to doivent etre des dates ISO 8601");
+        }
+    }
+
     @GET @Path("/proposals/{id}")
     public ActionProposal proposal(@PathParam("id") String id) { return control.get(id); }
 

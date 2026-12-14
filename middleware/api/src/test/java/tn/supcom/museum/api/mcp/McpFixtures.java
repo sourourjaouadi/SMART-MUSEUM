@@ -124,6 +124,7 @@ public final class McpFixtures {
                 p.agentExplanation = body.text;
                 p.sources = body.sources;
                 p.explainedAt = NOW.toString();
+                p.explanationRunId = body.runId;
                 return p;
             }
             @Override public ActionProposal approveProposal(String id, ProposalDecisionRequest body) {
