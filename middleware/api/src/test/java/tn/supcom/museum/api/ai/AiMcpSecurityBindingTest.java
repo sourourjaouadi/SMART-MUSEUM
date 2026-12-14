@@ -35,8 +35,15 @@ class AiMcpSecurityBindingTest {
 
     @Test
     void noWriteToolIsExposed() {
-        var names = new tn.supcom.museum.api.mcp.McpToolRegistry().all().stream().map(t -> t.name()).toList();
-        for (String name : names) {
+        // Phase 4 : une seule exception, requestClimateAction, qui ne fait que demander une proposition PENDING
+        // (annotee readOnlyHint=false) ; aucun outil ne decide, n'execute ni n'arrete une action.
+        for (var tool : new tn.supcom.museum.api.mcp.McpToolRegistry().all()) {
+            String name = tool.name();
+            if ("requestClimateAction".equals(name)) {
+                assertFalse(tool.readOnly(), name);
+                continue;
+            }
+            assertTrue(tool.readOnly(), name);
             assertTrue(name.startsWith("list") || name.startsWith("get") || name.startsWith("search"), name);
         }
     }

@@ -34,5 +34,8 @@ public interface ControlEnvironment {
 
     Optional<Alert> alert(String alertId);
 
+    /** Alerte OUT_OF_RANGE non resolue de la zone pour la propriete (lien d'une demande de l'assistant). */
+    Optional<Alert> activeOutOfRange(String zoneId, String property);
+
     void setActionNote(String alertId, String note);
 }

@@ -120,8 +120,14 @@ class MongoControlStoreIntegrationTest {
         ActionProposal p = proposal();
         p.risks = List.of("baisse rapide : hausse de l'humidité relative");
         p.sources = List.of("guide-climat#2");
+        p.requestReason = "Température élevée signalée";
+        p.agentExplanation = "Situation : 27 °C.";
+        p.explainedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString();
         store.insertIfNoActive(p);
         ActionProposal read = store.find(p.proposalId).orElseThrow();
+        assertEquals(p.requestReason, read.requestReason);
+        assertEquals(p.agentExplanation, read.agentExplanation);
+        assertEquals(p.explainedAt, read.explainedAt);
         assertEquals(p.parameters.get("mode"), read.parameters.get("mode"));
         assertEquals(21.0, ((Number) read.parameters.get("targetTemperature")).doubleValue());
         assertEquals(p.risks, read.risks);

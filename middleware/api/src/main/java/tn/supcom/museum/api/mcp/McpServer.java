@@ -52,8 +52,11 @@ public class McpServer {
     private static final Logger AUDIT = Logger.getLogger("tn.supcom.museum.api.mcp.audit");
     private static final Logger LOG = Logger.getLogger(McpServer.class.getName());
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String INSTRUCTIONS = "Outils en lecture seule du musée Smart Museum : zones, mesures, "
-            + "état des capteurs et guides de conservation approuvés. Le périmètre est celui de l'utilisateur authentifié.";
+    private static final String INSTRUCTIONS = "Outils du musée Smart Museum : zones, mesures, état des capteurs, "
+            + "alertes, seuils, propositions d'action et guides de conservation approuvés, en lecture seule. "
+            + "Seul requestClimateAction écrit : il crée une proposition en attente de validation humaine, bornée par "
+            + "le moteur de politique ; aucun outil n'approuve ni n'exécute une action. "
+            + "Le périmètre est celui de l'utilisateur authentifié.";
 
     private final McpToolRegistry registry;
 
@@ -153,7 +156,11 @@ public class McpServer {
             t.put("name", tool.name());
             t.put("description", tool.description());
             t.set("inputSchema", tool.inputSchema());
-            t.putObject("annotations").put("readOnlyHint", true).put("destructiveHint", false).put("openWorldHint", false);
+            ObjectNode annotations = t.putObject("annotations");
+            annotations.put("readOnlyHint", tool.readOnly()).put("destructiveHint", false);
+            // Une demande repetee met a jour la meme proposition PENDING au lieu d'en creer une autre.
+            if (!tool.readOnly()) annotations.put("idempotentHint", true);
+            annotations.put("openWorldHint", false);
         }
         // The list depends on nothing user-specific, but results of the tools do: never share caches.
         result.put("ttlMs", 300_000);
@@ -281,7 +288,9 @@ public class McpServer {
                 || normalized.contains("authorization") || normalized.contains("token")
                 || normalized.contains("secret") || normalized.contains("password")
                 || normalized.contains("credential") || normalized.contains("jwt")
-                || normalized.contains("cookie") || normalized.equals("query");
+                || normalized.contains("cookie") || normalized.equals("query")
+                // Texte libre redige par l'utilisateur ou le modele : jamais dans la piste d'audit.
+                || normalized.equals("reason");
     }
 
     /** Valeurs ressemblant a un secret (jeton Bearer, cle Google, JWT) : masquees meme sous un nom anodin. */

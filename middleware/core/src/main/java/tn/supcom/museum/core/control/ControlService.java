@@ -11,6 +11,8 @@ import jakarta.inject.Inject;
 import tn.supcom.museum.core.climate.ClimateMonitor;
 import tn.supcom.museum.core.error.ApiException;
 import tn.supcom.museum.core.model.ActionProposal;
+import tn.supcom.museum.core.model.AgentActionRequest;
+import tn.supcom.museum.core.model.AgentActionResult;
 import tn.supcom.museum.core.model.Alert;
 import tn.supcom.museum.core.model.CommandAck;
 import tn.supcom.museum.core.model.ControlCommand;
@@ -19,6 +21,7 @@ import tn.supcom.museum.core.model.DevicePresence;
 import tn.supcom.museum.core.model.Measurement;
 import tn.supcom.museum.core.model.ProposalDecision;
 import tn.supcom.museum.core.model.ProposalDecisionRequest;
+import tn.supcom.museum.core.model.ProposalExplanation;
 import tn.supcom.museum.core.model.ZoneControl;
 import tn.supcom.museum.core.model.ZoneThreshold;
 import tn.supcom.museum.core.wot.ActionSpec;
@@ -65,6 +68,14 @@ public class ControlService implements ClimateMonitor.AlertListener {
     static final double EFFECT_MIN_DELTA = 0.2;
     static final int MAX_LIST = 200;
     static final int MAX_PENDING = 50;
+    static final int MAX_REASON = 300;
+    static final int MAX_EXPLANATION = 4000;
+    static final int MAX_SOURCES = 10;
+    /** Tentatives d'une decision perdue au profit d'une ecriture sans decision (explication, mise a jour). */
+    static final int DECISION_ATTEMPTS = 3;
+    static final String CREATED_MESSAGE = "Proposition créée, en attente de validation humaine.";
+    private static final Set<String> GOALS = Set.of(AgentActionRequest.GOAL_AUTO, AgentActionRequest.GOAL_COOL,
+            AgentActionRequest.GOAL_HEAT);
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9._:-]{1,64}");
 
@@ -187,6 +198,146 @@ public class ControlService implements ClimateMonitor.AlertListener {
     }
 
     // =============================================================================================
+    // Demande de l'assistant (outil MCP requestClimateAction)
+    // =============================================================================================
+
+    /**
+     * Demande de l'assistant au nom d'un utilisateur de la zone. Le modele ne fournit qu'une intention
+     * (auto, cool, heat) et un motif libre : la consigne est toujours calculee et bornee par
+     * {@link PolicyEngine#plan} a partir de la derniere mesure fraiche et du seuil. Le resultat est au plus
+     * une proposition PENDING d'origine AGENT ; rien n'est approuve ni mis en file par cette voie.
+     */
+    public AgentActionResult requestByAgent(AgentActionRequest request) {
+        if (request == null) throw ApiException.badRequest("Corps JSON obligatoire");
+        String zoneId = request.zoneId;
+        if (zoneId == null || !ID.matcher(zoneId).matches()) throw ApiException.badRequest("zoneId invalide");
+        String goal = request.goal == null ? AgentActionRequest.GOAL_AUTO : request.goal;
+        if (!GOALS.contains(goal)) throw ApiException.badRequest("goal doit valoir auto, cool ou heat");
+        String reason = request.reason == null ? "" : ControlAudit.clean(request.reason.strip(), MAX_REASON);
+        if (reason.isBlank()) throw ApiException.badRequest("reason est obligatoire (1 a 300 caracteres)");
+        String by = request.requestedBy;
+        checkActor(by);
+        Instant now = clock.get();
+
+        ZoneThreshold threshold = env.threshold(zoneId, TEMPERATURE)
+                .orElseThrow(() -> ApiException.notActionable("Aucun seuil de temperature pour la zone"));
+        Optional<Measurement> latest = env.latest(zoneId, TEMPERATURE, now.minus(FRESHNESS), now);
+        if (latest.isEmpty() || latest.get().value == null)
+            throw ApiException.notActionable("Donnees perimees : aucune mesure de temperature de moins de 15 min");
+        double value = latest.get().value;
+        Device device = actuator(zoneId).orElseThrow(() -> ApiException.notActionable(NO_ACTUATOR));
+
+        Optional<PolicyEngine.Plan> plan = PolicyEngine.plan(value, threshold, env.actions(device.deviceId), config);
+        if (plan.isEmpty()) {
+            boolean inRange = value >= threshold.min && value <= threshold.max;
+            return new AgentActionResult(AgentActionResult.NOT_NEEDED, inRange
+                    ? "Température de " + PolicyEngine.fmt(value) + " °C dans la plage [" + PolicyEngine.fmt(threshold.min)
+                      + " ; " + PolicyEngine.fmt(threshold.max) + "] °C : aucune action justifiée."
+                    : "Aucune consigne possible dans les bornes de sécurité : aucune proposition créée.", null);
+        }
+        String mode = String.valueOf(plan.get().parameters().get(PolicyEngine.MODE));
+        if (!AgentActionRequest.GOAL_AUTO.equals(goal) && !goal.equals(mode)) {
+            return new AgentActionResult(AgentActionResult.NOT_NEEDED, "L'objectif « " + goal + " » contredit la mesure ("
+                    + PolicyEngine.fmt(value) + " °C, plage [" + PolicyEngine.fmt(threshold.min) + " ; "
+                    + PolicyEngine.fmt(threshold.max) + "] °C) : aucune proposition créée.", null);
+        }
+        String alertId = env.activeOutOfRange(zoneId, TEMPERATURE).map(a -> a.alertId).orElse(null);
+
+        Optional<ActionProposal> active = store.findActive(zoneId, device.deviceId, CLIMATE_SET_TARGET);
+        if (active.isPresent()) {
+            ActionProposal p = expireIfDue(active.get(), now);
+            if (ProposalStates.active(p.state)) return existingOrUpdated(p, plan.get(), reason, by, alertId);
+        }
+
+        ActionProposal p = new ActionProposal();
+        p.proposalId = UUID.randomUUID().toString();
+        p.zoneId = zoneId;
+        p.deviceId = device.deviceId;
+        p.actionType = CLIMATE_SET_TARGET;
+        p.parameters = plan.get().parameters();
+        p.origin = ORIGIN_AGENT;
+        p.requestedBy = by;
+        p.requestReason = reason;
+        p.alertId = alertId;
+        p.rationale = plan.get().rationale();
+        p.risks = new ArrayList<>(plan.get().risks());
+        p.state = PENDING;
+        p.version = 0;
+        p.createdAt = now.toString();
+        p.expiresAt = now.plus(Duration.ofMinutes(config.proposalTtlMinutes())).toString();
+        Optional<ActionProposal> inserted = store.insertIfNoActive(p);
+        if (inserted.isEmpty()) {
+            // Une autre proposition active est apparue entre la lecture et l'insertion.
+            return store.findActive(zoneId, device.deviceId, CLIMATE_SET_TARGET)
+                    .map(x -> new AgentActionResult(AgentActionResult.EXISTING, existingMessage(x), x))
+                    .orElseThrow(() -> ApiException.conflict("Proposition concurrente : reessayez"));
+        }
+        ControlAudit.proposal(p.proposalId, p.zoneId, "-", PENDING, by, "origin=AGENT goal=" + goal
+                + (alertId == null ? "" : " alert=" + alertId));
+        return new AgentActionResult(AgentActionResult.CREATED, CREATED_MESSAGE, inserted.get());
+    }
+
+    /**
+     * Une proposition active existe deja pour l'actionneur. Une proposition AGENT encore PENDING et sans
+     * decision est recalculee ; toute autre (POLICY, ou deja decidee, ou en cours) reste telle quelle.
+     */
+    private AgentActionResult existingOrUpdated(ActionProposal p, PolicyEngine.Plan plan, String reason, String by,
+                                                String alertId) {
+        if (PENDING.equals(p.state) && p.decisions.isEmpty() && ORIGIN_AGENT.equals(p.origin)) {
+            long version = p.version;
+            p.parameters = plan.parameters();
+            p.rationale = plan.rationale();
+            p.risks = new ArrayList<>(plan.risks());
+            // Le motif reste celui du demandeur initial ; seul ce demandeur peut le remplacer.
+            if (by.equals(p.requestedBy)) p.requestReason = reason;
+            if (alertId != null) p.alertId = alertId;
+            Optional<ActionProposal> saved = store.replace(p, PENDING, version);
+            if (saved.isPresent())
+                return new AgentActionResult(AgentActionResult.UPDATED,
+                        "Proposition mise à jour, toujours en attente de validation humaine.", saved.get());
+            p = store.find(p.proposalId).orElse(p);
+        }
+        return new AgentActionResult(AgentActionResult.EXISTING, existingMessage(p), p);
+    }
+
+    private static String existingMessage(ActionProposal p) {
+        return PENDING.equals(p.state)
+                ? "Une proposition attend déjà une décision humaine pour cet actionneur : aucune nouvelle proposition."
+                : "Une action est déjà en cours pour cet actionneur (état " + p.state + ") : aucune nouvelle proposition.";
+    }
+
+    /**
+     * Explication de l'agent pour le decideur : texte et sources seulement, jamais l'etat ni les parametres.
+     * Ecrite par compare-and-set ; une decision humaine concurrente reste prioritaire (elle est rejouee
+     * automatiquement, voir {@link #approve}).
+     */
+    public ActionProposal saveExplanation(String proposalId, ProposalExplanation explanation) {
+        String text = explanation == null || explanation.text == null ? "" : explanation.text.strip();
+        if (text.isEmpty() || text.length() > MAX_EXPLANATION)
+            throw ApiException.badRequest("text est obligatoire (1 a " + MAX_EXPLANATION + " caracteres)");
+        List<String> sources = new ArrayList<>();
+        if (explanation.sources != null) {
+            for (String source : explanation.sources) {
+                if (source == null || source.isBlank()) continue;
+                String cleaned = ControlAudit.clean(source.strip(), 200);
+                if (!sources.contains(cleaned)) sources.add(cleaned);
+                if (sources.size() == MAX_SOURCES) break;
+            }
+        }
+        for (int attempt = 0; attempt < DECISION_ATTEMPTS; attempt++) {
+            ActionProposal p = require(proposalId);
+            String state = p.state;
+            long version = p.version;
+            p.agentExplanation = text;
+            p.sources = sources;
+            p.explainedAt = clock.get().toString();
+            Optional<ActionProposal> saved = store.replace(p, state, version);
+            if (saved.isPresent()) return saved.get();
+        }
+        throw ApiException.conflict("Proposition modifiee pendant l'enregistrement de l'explication");
+    }
+
+    // =============================================================================================
     // Lecture
     // =============================================================================================
 
@@ -217,6 +368,16 @@ public class ControlService implements ClimateMonitor.AlertListener {
      * controle fait par l'API. Re-validation immediate : QUEUED avec ses commandes, ou BLOCKED (409).
      */
     public ActionProposal approve(String proposalId, ProposalDecisionRequest request) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return approveOnce(proposalId, request);
+            } catch (RetryDecision retry) {
+                if (attempt >= DECISION_ATTEMPTS) throw ApiException.conflict("Decision concurrente : reessayez");
+            }
+        }
+    }
+
+    private ActionProposal approveOnce(String proposalId, ProposalDecisionRequest request) {
         String by = actor(request);
         String key = idempotencyKey(request, true);
         Instant now = clock.get();
@@ -236,6 +397,7 @@ public class ControlService implements ClimateMonitor.AlertListener {
 
         ProposalDecision decision = decision(by, modified ? ProposalDecision.MODIFY_APPROVE : ProposalDecision.APPROVE,
                 modified ? params : null, null, now, key);
+        int decisionsBefore = p.decisions.size();
 
         if (config.requireTwoApprovers()) {
             if (by.equals(p.requestedBy))
@@ -249,7 +411,9 @@ public class ControlService implements ClimateMonitor.AlertListener {
                 p.parameters = params;
                 decision.state = PENDING;
                 p.decisions.add(decision);
-                ActionProposal saved = store.replace(p, PENDING, version).orElseThrow(() -> concurrent(proposalId, by, key));
+                Optional<ActionProposal> first = store.replace(p, PENDING, version);
+                if (first.isEmpty()) return lost(proposalId, decisionsBefore, by, key, true);
+                ActionProposal saved = first.get();
                 ControlAudit.proposal(saved.proposalId, saved.zoneId, PENDING, PENDING, by,
                         (modified ? "modify+approve" : "approve") + " 1/2");
                 return saved;
@@ -264,7 +428,7 @@ public class ControlService implements ClimateMonitor.AlertListener {
         Optional<ActionProposal> approvedOpt = store.replace(p, PENDING, version);
         if (approvedOpt.isEmpty()) {
             // Une autre decision est passee entre la lecture et l'ecriture : une seule gagne.
-            return replay(require(proposalId), by, key, true).orElseThrow(() -> concurrent(proposalId, by, key));
+            return lost(proposalId, decisionsBefore, by, key, true);
         }
         ActionProposal approved = approvedOpt.get();
         ControlAudit.proposal(approved.proposalId, approved.zoneId, PENDING, APPROVED, by, modified ? "modify+approve" : "approve");
@@ -280,6 +444,16 @@ public class ControlService implements ClimateMonitor.AlertListener {
 
     /** Rejet par un ADMIN de la zone, raison obligatoire (1 a 500 caracteres). */
     public ActionProposal reject(String proposalId, ProposalDecisionRequest request) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return rejectOnce(proposalId, request);
+            } catch (RetryDecision retry) {
+                if (attempt >= DECISION_ATTEMPTS) throw ApiException.conflict("Decision concurrente : reessayez");
+            }
+        }
+    }
+
+    private ActionProposal rejectOnce(String proposalId, ProposalDecisionRequest request) {
         String by = actor(request);
         String key = idempotencyKey(request, false);
         String reason = request == null || request.reason == null ? "" : request.reason.strip();
@@ -295,12 +469,15 @@ public class ControlService implements ClimateMonitor.AlertListener {
         if (EXPIRED.equals(p.state)) throw ApiException.expired("Proposition expiree : elle ne peut plus etre executee");
         if (!PENDING.equals(p.state)) throw ApiException.conflict("Proposition dans l'etat " + p.state);
         long version = p.version;
+        int decisionsBefore = p.decisions.size();
         p.state = REJECTED;
         p.executionResult = "rejetée : " + reason;
         ProposalDecision d = decision(by, ProposalDecision.REJECT, null, reason, now, key);
         d.state = REJECTED;
         p.decisions.add(d);
-        ActionProposal saved = store.replace(p, PENDING, version).orElseThrow(() -> concurrent(proposalId, by, key));
+        Optional<ActionProposal> rejected = store.replace(p, PENDING, version);
+        if (rejected.isEmpty()) return lost(proposalId, decisionsBefore, by, key, false);
+        ActionProposal saved = rejected.get();
         ControlAudit.proposal(saved.proposalId, saved.zoneId, PENDING, REJECTED, by, reason);
         return saved;
     }
@@ -317,8 +494,24 @@ public class ControlService implements ClimateMonitor.AlertListener {
         return Optional.empty();
     }
 
-    private ApiException concurrent(String proposalId, String by, String key) {
-        return ApiException.conflict("Decision concurrente : la proposition a deja change d'etat");
+    /** Compare-and-set perdu : la proposition a change entre la lecture et l'ecriture. */
+    private static final class RetryDecision extends RuntimeException {
+        RetryDecision() {
+            super(null, null, false, false);
+        }
+    }
+
+    /**
+     * Apres un compare-and-set perdu : rejeu idempotent si cette decision est deja enregistree ; nouvelle
+     * tentative si la proposition est toujours PENDING sans nouvelle decision (seule une explication ou un
+     * recalcul de la politique est passe entre-temps) ; sinon 409, une seule decision gagne.
+     */
+    private ActionProposal lost(String proposalId, int decisionsBefore, String by, String key, boolean approval) {
+        ActionProposal current = require(proposalId);
+        Optional<ActionProposal> replay = replay(current, by, key, approval);
+        if (replay.isPresent()) return replay.get();
+        if (PENDING.equals(current.state) && current.decisions.size() == decisionsBefore) throw new RetryDecision();
+        throw ApiException.conflict("Decision concurrente : la proposition a deja change d'etat");
     }
 
     private static List<String> approversSinceLastChange(ActionProposal p) {

@@ -18,12 +18,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Registre des outils MCP du musee : tous en LECTURE SEULE. Valide les arguments contre le schema
- * JSON de chaque outil (sous-ensemble utilise : object, string, integer, required, maxLength,
- * minimum, maximum, format date-time, additionalProperties false) avant d'appeler {@link MuseumTools}.
- *
- * <p>TODO getActiveAlerts : a enregistrer quand un module d'alertes existera dans
- * InternalServiceClient (aucun endpoint d'alertes dans CORE aujourd'hui).
+ * Registre des outils MCP du musee. Tous sont en LECTURE SEULE sauf {@code requestClimateAction}, qui
+ * ne fait que demander une proposition PENDING bornee par le moteur de politique : aucun outil ne
+ * decide, n'approuve, n'execute ni n'arrete une action. Valide les arguments contre le schema JSON de
+ * chaque outil (sous-ensemble utilise : object, string, integer, enum, required, maxLength, minimum,
+ * maximum, format date-time, additionalProperties false) avant d'appeler {@link MuseumTools}.
  */
 public class McpToolRegistry {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -61,6 +60,33 @@ public class McpToolRegistry {
                         integer("topK", "Nombre d'extraits (1 à 5, 3 par défaut)", 1, 5))
                         .set("required", array("query")),
                 (t, a) -> t.searchApprovedGuidance(a.get("query").asText(), a.has("topK") ? a.get("topK").asInt() : 3));
+        register("getActiveAlerts",
+                "Alertes de conservation non résolues (OPEN ou ACKNOWLEDGED) des zones autorisées : propriété, règle, "
+                        + "sévérité, dernière valeur et note d'action.",
+                schema(string("zoneId", "Limiter à une zone autorisée (facultatif)", 64)),
+                (t, a) -> t.getActiveAlerts(text(a, "zoneId")));
+        register("getZoneThresholds",
+                "Seuils de conservation d'une zone autorisée : minimum, maximum, cible, hystérésis et variation maximale par heure.",
+                schema(string("zoneId", "Identifiant de la zone, par exemple salle-02", 64)).set("required", array("zoneId")),
+                (t, a) -> t.getZoneThresholds(a.get("zoneId").asText()));
+        ObjectNode state = withEnum(string("state", "Filtrer par état (facultatif), par exemple PENDING ou DONE", 16),
+                MuseumTools.PROPOSAL_STATES);
+        register("getActionProposals",
+                "Propositions d'action climatique des zones autorisées et leur état (PENDING, QUEUED, EXECUTING, DONE, "
+                        + "REJECTED...). Une action n'est exécutée et vérifiée que si l'état est DONE.",
+                schema(string("zoneId", "Limiter à une zone autorisée (facultatif)", 64), state),
+                (t, a) -> t.getActionProposals(text(a, "zoneId"), text(a, "state")));
+        register("requestClimateAction",
+                "Demande une proposition de régulation climatique pour une zone autorisée. N'exécute rien : la consigne "
+                        + "est calculée et bornée par le moteur de politique à partir des mesures et des seuils, et la "
+                        + "proposition reste en attente de validation humaine par un administrateur.",
+                schema(string("zoneId", "Identifiant de la zone, par exemple salle-02", 64),
+                        withEnum(string("goal", "Intention : auto (selon la mesure), cool (refroidir) ou heat (chauffer)", 8),
+                                List.of("auto", "cool", "heat")),
+                        string("reason", "Motif de la demande en une phrase", MuseumTools.MAX_REASON))
+                        .set("required", array("zoneId", "goal", "reason")),
+                (t, a) -> t.requestClimateAction(a.get("zoneId").asText(), a.get("goal").asText(), a.get("reason").asText()),
+                false);
     }
 
     public Collection<McpTool> all() {
@@ -120,7 +146,18 @@ public class McpToolRegistry {
     // ---- schema helpers ----------------------------------------------------------------------------
 
     private void register(String name, String description, ObjectNode schema, McpTool.Handler handler) {
-        tools.put(name, new McpTool(name, description, schema, handler));
+        register(name, description, schema, handler, true);
+    }
+
+    private void register(String name, String description, ObjectNode schema, McpTool.Handler handler, boolean readOnly) {
+        tools.put(name, new McpTool(name, description, schema, handler, readOnly));
+    }
+
+    private static ObjectNode withEnum(ObjectNode property, List<String> values) {
+        ArrayNode allowed = JSON.createArrayNode();
+        values.forEach(allowed::add);
+        property.set("enum", allowed);
+        return property;
     }
 
     private static ObjectNode schema(ObjectNode... properties) {

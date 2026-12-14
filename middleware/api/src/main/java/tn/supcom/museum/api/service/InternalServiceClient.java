@@ -84,6 +84,13 @@ public class InternalServiceClient {
     public ActionProposal rejectProposal(String id, ProposalDecisionRequest body) {
         return corePost("internal/core/control/proposals/" + segment(id) + "/reject", body, ActionProposal.class);
     }
+    /** Demande de l'assistant : au plus une proposition PENDING d'origine AGENT, bornee par CORE. */
+    public AgentActionResult requestAgentAction(AgentActionRequest body) {
+        return corePost("internal/core/control/proposals/agent-requests", body, AgentActionResult.class);
+    }
+    public ActionProposal saveExplanation(String id, ProposalExplanation body) {
+        return corePost("internal/core/control/proposals/" + segment(id) + "/explanation", body, ActionProposal.class);
+    }
     public ZoneControl zoneControl(String zoneId) { return core("internal/core/control/zones/" + segment(zoneId), ZoneControl.class); }
     public ZoneControl stopZone(String zoneId, ProposalDecisionRequest by) {
         return corePost("internal/core/control/zones/" + segment(zoneId) + "/stop", by, ZoneControl.class);

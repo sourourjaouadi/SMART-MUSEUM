@@ -43,8 +43,15 @@ public class ActionProposal {
     public String requestedBy;
     public String alertId;
     public String rationale;
+    /**
+     * Motif libre transmis par l'assistant (origine AGENT), nettoye et tronque : affiche a l'humain comme
+     * texte non verifie, jamais renvoye au modele par les outils MCP, jamais interprete.
+     */
+    public String requestReason;
+    /** Explication de l'agent pour le decideur humain (POST /api/actions/{id}/explain) et ses sources. */
     public String agentExplanation;
     public List<String> sources = new ArrayList<>();
+    public String explainedAt;
     public List<String> risks = new ArrayList<>();
     public String state;
     public long version;

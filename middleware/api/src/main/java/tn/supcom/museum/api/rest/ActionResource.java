@@ -19,6 +19,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.SecurityContext;
+import tn.supcom.museum.api.ai.ActionExplainService;
 import tn.supcom.museum.api.error.ApiException;
 import tn.supcom.museum.api.service.ApiAuthorizationService;
 import tn.supcom.museum.api.service.InternalServiceClient;
@@ -48,6 +49,7 @@ public class ActionResource {
 
     @Inject InternalServiceClient services;
     @Inject ApiAuthorizationService authorization;
+    @Inject ActionExplainService explainer;
 
     @GET
     public List<ActionProposal> list(@QueryParam("zoneId") String zoneId, @QueryParam("state") String state,
@@ -111,6 +113,19 @@ public class ActionResource {
         request.by = user.userId();
         request.idempotencyKey = idempotencyKey;
         return services.rejectProposal(id, request);
+    }
+
+    /**
+     * ADMIN de la zone : explication de l'agent (ou deterministe en mode mock ou si le modele echoue),
+     * stockee sur la proposition. Ne change ni l'etat ni les parametres ; la decision reste possible sans.
+     */
+    @POST
+    @Path("/{id}/explain")
+    public ActionExplainService.Explanation explain(@PathParam("id") String id, @Context SecurityContext security) {
+        AuthenticatedUser user = currentUser(security);
+        authorization.requireAdmin(user);
+        checkId(id, "id");
+        return explainer.explain(user, id);
     }
 
     private static AuthenticatedUser currentUser(SecurityContext security) {

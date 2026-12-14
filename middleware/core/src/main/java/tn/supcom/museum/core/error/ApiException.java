@@ -23,4 +23,6 @@ public class ApiException extends RuntimeException {
     public static ApiException blocked(String msg) { return new ApiException(409, "BLOCKED", msg); }
     public static ApiException expired(String msg) { return new ApiException(409, "EXPIRED", msg); }
     public static ApiException idempotencyConflict(String msg) { return new ApiException(409, "IDEMPOTENCY_CONFLICT", msg); }
+    /** Demande d'action impossible a satisfaire en l'etat (seuil absent, donnees perimees, aucun actionneur). */
+    public static ApiException notActionable(String msg) { return new ApiException(409, "NOT_ACTIONABLE", msg); }
 }
