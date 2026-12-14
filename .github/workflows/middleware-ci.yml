@@ -12,6 +12,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # Reprises sur HTTP 429/503 de Maven Central (memes reglages que deployment/build-linux.sh) ;
+  # Maven 3.9 lit MAVEN_ARGS.
+  MAVEN_ARGS: >-
+    -ntp -Daether.connector.http.retryHandler.count=5 -Daether.transport.http.retryHandler.count=8
+    -Daether.transport.http.retryHandler.interval=10000 -Daether.transport.http.retryHandler.serviceUnavailable=429,503
+
 jobs:
   build-and-validate:
     runs-on: ubuntu-latest
@@ -26,6 +33,11 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          # Cle propre a ce workflow : la cle par defaut (hash de tous les pom.xml) est partagee avec
+          # frontend-ci.yml, qui enregistre un cache sans les dependances du middleware (LangChain4j).
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/middleware-ci.yml
 
       - name: Build and test
         run: mvn -B -f middleware/pom.xml clean verify
@@ -96,6 +108,11 @@ jobs:
           # cle partagee (hash des pom.xml). Avant, ce job finissait le premier et enregistrait un cache
           # incomplet qui obligeait les autres jobs a tout retelecharger (HTTP 429 de Central).
           cache: maven
+          # Cle propre a ce workflow : la cle par defaut (hash de tous les pom.xml) est partagee avec
+          # frontend-ci.yml, qui enregistre un cache sans les dependances du middleware (LangChain4j).
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/middleware-ci.yml
 
       - name: MongoDB integration tests (CORE stores)
         run: >-

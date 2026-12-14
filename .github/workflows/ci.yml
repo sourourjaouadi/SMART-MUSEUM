@@ -121,6 +121,11 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+          # Cle propre a ce workflow : la cle par defaut (hash de tous les pom.xml) est partagee avec
+          # frontend-ci.yml, qui enregistre un cache sans les dependances du middleware (LangChain4j).
+          cache-dependency-path: |
+            **/pom.xml
+            .github/workflows/ci.yml
       - uses: actions/setup-node@v5
         with:
           node-version: 22
