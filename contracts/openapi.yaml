@@ -1,12 +1,16 @@
 openapi: 3.0.3
 info:
   title: Smart Museum API
-  version: 1.3.0
+  version: 1.4.0
   description: |
     Contrat v1.2. Un doublon de measurementId renvoie 200 (idempotence), pas 409.
     v1.2 : Thing Descriptions W3C WoT 1.1 (JSON-LD 1.1) et decouverte pending -> active.
     v1.3 : assistant de conservation (POST /api/ai/chat) et serveur MCP en lecture seule
     (POST /api/mcp, JSON-RPC 2.0, transport Streamable HTTP), voir DOCS/AI_MCP.md.
+    v1.4 : alertes climatiques, seuils par zone, propositions d'action avec decision humaine (HITL),
+    kill switch par zone, pont de commandes Node-RED (X-Control-Token), conversations, retours et
+    metriques LLMOps de l'assistant. Aucune action n'est executee sans approbation ADMIN explicite ;
+    voir DOCS/CLIMATE_AGENT_HITL.md et DOCS/LLMOPS.md.
     Authentification humaine par JWT Bearer. Les roles et zones autorises sont
     relus dans le compte MongoDB à chaque requete protegee. Les jetons de service
     restent reserves aux integrations serveur. Le serveur exige
@@ -74,8 +78,8 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/Measurement' }
       responses:
-        '202': { description: Mesure acceptee }
-        '200': { description: Doublon, deja traitee }
+        '202': { description: "Mesure acceptee" }
+        '200': { description: "Doublon, deja traitee" }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
@@ -336,11 +340,20 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
   /api/ai/chat:
     post:
-      summary: Assistant de conservation (aide a la decision, lecture seule)
+      summary: Assistant de conservation (aide a la decision ; ne commande jamais un equipement)
       description: |
         Les donnees passent uniquement par le serveur MCP (/api/mcp) avec le JWT de l'utilisateur :
         les outils sont filtres par role et zones cote serveur. AI_MODE=mock repond sans modele.
+        Le seul effet possible est requestClimateAction : au plus une proposition PENDING, dont les
+        parametres sont calcules par CORE, qui attend la decision d'un ADMIN. runId identifie le run
+        trace dans ai_runs (sans texte) et sert a POST /api/ai/feedback.
       security: [{ bearerAuth: [] }]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Rejouer la meme cle avec la meme question renvoie la meme reponse ; avec une autre question, 409 IDEMPOTENCY_CONFLICT.
+          schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
       requestBody:
         required: true
         content:
@@ -354,6 +367,11 @@ paths:
               schema: { $ref: '#/components/schemas/AiChatResponse' }
         '400': { $ref: '#/components/responses/Error' }
         '401': { $ref: '#/components/responses/Error' }
+        '409':
+          description: CONVERSATION_BUSY, IDEMPOTENCY_CONFLICT ou IDEMPOTENCY_IN_PROGRESS
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
         '503':
           description: Modele indisponible ou mal configure (error = AI_UNAVAILABLE)
           content:
@@ -361,14 +379,16 @@ paths:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
   /api/mcp:
     post:
-      summary: Serveur MCP (Model Context Protocol), outils en lecture seule
+      summary: Serveur MCP (Model Context Protocol), outils en lecture seule sauf requestClimateAction
       description: |
         JSON-RPC 2.0 sur le transport Streamable HTTP, reponses application/json (pas de SSE).
         Revisions 2026-07-28 (sans etat : server/discover, en-tetes MCP-Protocol-Version, Mcp-Method,
         Mcp-Name) et 2025-11-25 / 2025-06-18 / 2025-03-26 (initialize, Mcp-Session-Id).
         Methodes : initialize, notifications/initialized (202), server/discover, ping, tools/list,
-        tools/call. Outils : listMyZones, getLatestMeasurements, getHistoricalMeasurements,
-        getDeviceStatus, searchApprovedGuidance. Erreurs : -32700 JSON invalide, -32600 requete
+        tools/call. Outils en lecture : listMyZones, getLatestMeasurements, getHistoricalMeasurements,
+        getDeviceStatus, searchApprovedGuidance, getActiveAlerts, getZoneThresholds, getActionProposals.
+        Seul requestClimateAction ecrit : il demande au plus une proposition PENDING (origin AGENT) que
+        seul un ADMIN peut approuver ; il n'execute jamais rien. Erreurs : -32700 JSON invalide, -32600 requete
         invalide, -32601 methode inconnue, -32602 outil ou parametres invalides, -32020 en-tetes
         incoherents, -32022 version non supportee. Un refus d'autorisation d'outil est un resultat
         isError true. Origin verifie (MCP_ALLOWED_ORIGINS), 64 Kio maximum.
@@ -395,13 +415,410 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/JsonRpcResponse' }
-        '202': { description: Notification acceptee }
+        '202': { description: "Notification acceptee" }
         '400': { description: 'JSON invalide (-32700), en-tetes incoherents (-32020) ou version non supportee (-32022)' }
         '401': { $ref: '#/components/responses/Error' }
-        '403': { description: Origin non autorisee }
+        '403': { description: "Origin non autorisee" }
         '404': { description: 'Methode inconnue (-32601, revision 2026-07-28)' }
-        '405': { description: GET et DELETE non servis }
-        '413': { description: Requete trop volumineuse }
+        '405': { description: "GET et DELETE non servis" }
+        '413': { description: "Requete trop volumineuse" }
+  /api/ai/conversations:
+    get:
+      summary: Conversations enregistrees de l'utilisateur connecte (les plus recentes d'abord)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/AiConversationSummary' }
+        '401': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/ai/conversations/{conversationId}:
+    parameters:
+      - { $ref: '#/components/parameters/ConversationId' }
+    get:
+      summary: Messages d'une conversation (404 si elle appartient a un autre utilisateur ou n'existe pas)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiConversationDetail' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      summary: Supprimer une conversation de l'utilisateur connecte
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: "Conversation supprimee" }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/ai/feedback:
+    post:
+      summary: Avis 👍/👎 sur une reponse de l'assistant (proprietaire du run uniquement)
+      description: |
+        Le run est identifie par le runId renvoye par POST /api/ai/chat. Un run d'un autre utilisateur
+        ou inconnu renvoie 404 (pas de fuite d'existence). Un nouvel avis remplace le precedent.
+        Le texte de la question et de la reponse n'est jamais stocke dans ai_runs ni dans ai_feedback.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiFeedbackRequest' }
+            example: { runId: 3f1c2a9e-5b7d-4c11-9a5e-2d8f0b6c7e10, rating: down, reason: Pas assez precis }
+      responses:
+        '200':
+          description: Avis enregistre
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiFeedbackReceipt' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/ai/ops/metrics:
+    get:
+      summary: ADMIN - metriques LLMOps et HITL agregees (aucun texte, aucun identifiant brut)
+      description: Periode par defaut 7 jours, 92 jours au plus ; au plus 20000 runs agreges (truncated=true au-dela).
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AiOpsMetrics' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/alerts:
+    get:
+      summary: Alertes climatiques (ADMIN - toutes ; CLIENT - ses zones ; 403 pour une zone non attribuee)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: zoneId, in: query, schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,64}$' } }
+        - { name: state, in: query, schema: { type: string, enum: [OPEN, ACKNOWLEDGED, RESOLVED] } }
+      responses:
+        '200':
+          description: Alertes, les plus recentes d'abord
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Alert' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/alerts/{alertId}/acknowledge:
+    post:
+      summary: ADMIN de la zone - prendre en compte une alerte (OPEN -> ACKNOWLEDGED)
+      description: L'alerte reste suivie ; elle passe a RESOLVED quand les mesures reviennent dans [min + hysteresis, max - hysteresis].
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: alertId, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' } }
+      responses:
+        '200':
+          description: Alerte prise en compte
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Alert' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/zones/{zoneId}/thresholds:
+    parameters:
+      - { $ref: '#/components/parameters/ZoneId' }
+    get:
+      summary: Seuils de conservation d'une zone (ADMIN ou CLIENT de la zone ; liste vide si aucun seuil)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ZoneThresholds' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      summary: ADMIN de la zone - creer ou remplacer les seuils donnes (tout est valide avant la premiere ecriture)
+      description: |
+        Regles (CORE Thresholds.validate) : min < target < max ; temperature dans [-40, 85] °C, humidity dans
+        [0, 100] % ; hysteresis >= 0 et 2 x hysteresis < max - min ; maxRatePerHour > 0 ;
+        consecutiveBreaches entre 1 et 10 ; une propriete au plus une fois. updatedBy est toujours l'ADMIN
+        authentifie (valeur du corps ignoree). Erreur : 400 INVALID_THRESHOLD, rien n'est modifie.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ZoneThresholds' }
+            example:
+              thresholds:
+                - { property: temperature, min: 18, max: 24, target: 21, hysteresis: 0.5, maxRatePerHour: 1.5, consecutiveBreaches: 3 }
+                - { property: humidity, min: 40, max: 60, target: 50, hysteresis: 2, maxRatePerHour: 5, consecutiveBreaches: 3 }
+      responses:
+        '200':
+          description: Seuils enregistres
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ZoneThresholds' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/actions:
+    get:
+      summary: Propositions d'action climatique (ADMIN - toutes ; CLIENT - ses zones, lecture seule)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: zoneId, in: query, schema: { type: string, pattern: '^[A-Za-z0-9._-]{1,64}$' } }
+        - { name: state, in: query, schema: { $ref: '#/components/schemas/ProposalState' } }
+      responses:
+        '200':
+          description: Propositions, les plus recentes d'abord
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ActionProposal' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/actions/{proposalId}:
+    get:
+      summary: Detail d'une proposition, avec ses commandes et ses decisions
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProposalId' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionProposal' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/actions/{proposalId}/approve:
+    post:
+      summary: ADMIN de la zone - approuver (ou modifier puis approuver) une proposition PENDING
+      description: |
+        Decision humaine explicite, jamais automatique. Idempotency-Key obligatoire : la meme cle avec le
+        meme corps renvoie la meme proposition sans nouvelle commande ; avec un autre corps, 409
+        IDEMPOTENCY_CONFLICT. parameters est facultatif et ne peut contenir que mode (cool|heat) et
+        targetTemperature : CORE les re-borne (seuils de la zone, TD de l'actionneur, limites de
+        configuration) et refuse toute violation par 400 INVALID_PARAMETERS (pas de bornage silencieux).
+        Seuls les actionneurs active dont la TD declare l'action, et simules (sim-*) tant que
+        CONTROL_SIMULATED_ONLY=true, peuvent etre commandes. Une zone arretee (kill switch), une
+        proposition expiree ou deja decidee renvoient 409.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProposalId' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProposalApproveRequest' }
+            example: { parameters: { mode: cool, targetTemperature: 22.0 } }
+      responses:
+        '200':
+          description: Proposition approuvee (APPROVED puis QUEUED quand les commandes sont creees)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionProposal' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409':
+          description: INVALID_STATE (deja decidee), EXPIRED, BLOCKED (revalidation refusee, la proposition passe BLOCKED), IDEMPOTENCY_CONFLICT ou IDEMPOTENCY_IN_PROGRESS
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503': { $ref: '#/components/responses/Error' }
+  /api/actions/{proposalId}/reject:
+    post:
+      summary: ADMIN de la zone - rejeter une proposition PENDING (raison obligatoire, 1 a 500 caracteres)
+      description: Un rejet d'une proposition expliquee par l'agent est aussi enregistre comme retour negatif (source hitl) sur le run d'explication.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProposalId' }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProposalRejectRequest' }
+            example: { reason: Visiteurs presents dans la salle }
+      responses:
+        '200':
+          description: Proposition rejetee
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionProposal' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/actions/{proposalId}/explain:
+    post:
+      summary: ADMIN de la zone - explication de l'agent (aide a la decision, ne change ni l'etat ni les parametres)
+      description: Modele configure, ou texte deterministe en AI_MODE=mock ou si le modele echoue. L'explication est stockee sur la proposition (agentExplanation, sources, explanationRunId).
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ProposalId' }
+      responses:
+        '200':
+          description: Explication
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProposalExplanation' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /api/control/zones/{zoneId}:
+    get:
+      summary: Etat du kill switch d'une zone (ADMIN ou CLIENT de la zone)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ZoneId' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ZoneControl' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/control/zones/{zoneId}/stop:
+    post:
+      summary: ADMIN de la zone - arreter le controle (annule les commandes en file, bloque toute approbation)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ZoneId' }
+      responses:
+        '200':
+          description: Zone arretee
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ZoneControl' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/control/zones/{zoneId}/resume:
+    post:
+      summary: ADMIN de la zone - reprendre le controle (les propositions PENDING exigent toujours une decision)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/ZoneId' }
+      responses:
+        '200':
+          description: Zone reprise
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ZoneControl' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /api/control/commands/pending:
+    get:
+      summary: Pont de commandes (Node-RED uniquement) - commandes QUEUED a publier sur MQTT .../cmd
+      description: Aucune route ne permet de creer ou d'approuver une commande ; elles naissent uniquement d'une approbation humaine.
+      security: [{ controlToken: [] }]
+      responses:
+        '200':
+          description: |
+            Commandes QUEUED non expirees, hors zone arretee et hors controle desactive ; avec
+            CONTROL_SIMULATED_ONLY=true, seulement les actionneurs sim-*. La commande seq N n'est
+            publiee qu'apres l'acquittement DONE de la commande N-1 de la meme proposition.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ControlCommand' }
+        '401': { $ref: '#/components/responses/Error' }
+  /api/control/commands/{commandId}/dispatched:
+    post:
+      summary: Pont de commandes - commande publiee sur MQTT (QUEUED -> DISPATCHED)
+      security: [{ controlToken: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CommandId' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ControlCommand' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/control/commands/{commandId}/ack:
+    post:
+      summary: Pont de commandes - accuse de reception de l'actionneur (MQTT .../ack)
+      description: Un doublon exact est accepte sans effet (QoS 1 = au moins une fois) ; un ack incoherent (autre appareil, autre zone, commande terminee avec un autre statut) renvoie 409.
+      security: [{ controlToken: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/CommandId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CommandAck' }
+            example: { deviceId: sim-hvac-02, zoneId: salle-02, status: DONE, appliedAt: '2026-12-14T10:00:05Z' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ControlCommand' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /api/control/devices/{deviceId}/presence:
+    post:
+      summary: Pont de commandes - presence d'un actionneur (message retenu / LWT MQTT .../status)
+      security: [{ controlToken: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/DeviceId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DevicePresence' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DevicePresence' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -412,7 +829,33 @@ components:
       type: apiKey
       in: header
       name: X-Service-Token
+    controlToken:
+      type: apiKey
+      in: header
+      name: X-Control-Token
+      description: Jeton dedie du pont de commandes Node-RED (distinct du jeton d'ingestion), compare en temps constant.
   parameters:
+    ProposalId:
+      name: proposalId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+    CommandId:
+      name: commandId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,64}$' }
+    ConversationId:
+      name: conversationId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Cle choisie par le client pour une decision ; un double clic ou une relance n'execute la decision qu'une fois.
+      schema: { type: string, pattern: '^[A-Za-z0-9._:-]{1,128}$' }
     DeviceId:
       name: deviceId
       in: path
@@ -444,6 +887,276 @@ components:
         sources: { type: array, items: { type: string } }
         mode: { type: string, enum: [ollama, openai, gemini, mock] }
         conversationId: { type: string }
+        sourceReferences:
+          type: array
+          items: { $ref: '#/components/schemas/SourceReference' }
+        runId: { type: string, format: uuid, description: "Identifiant du run trace (ai_runs), pour POST /api/ai/feedback" }
+    SourceReference:
+      type: object
+      properties:
+        title: { type: string }
+        reference: { type: string }
+        text: { type: string }
+        score: { type: number }
+    AiConversationSummary:
+      type: object
+      properties:
+        conversationId: { type: string }
+        title: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastActivity: { type: string, format: date-time }
+    AiConversationDetail:
+      allOf:
+        - { $ref: '#/components/schemas/AiConversationSummary' }
+        - type: object
+          properties:
+            messages:
+              type: array
+              items:
+                type: object
+                properties:
+                  role: { type: string, enum: [user, assistant] }
+                  content: { type: string }
+                  sources: { type: array, items: { type: string } }
+                  sourceReferences: { type: array, items: { $ref: '#/components/schemas/SourceReference' } }
+    AiFeedbackRequest:
+      type: object
+      required: [runId, rating]
+      properties:
+        runId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+        rating: { type: string, enum: [up, down] }
+        reason: { type: string, maxLength: 500, description: "Facultatif ; jamais copie dans les logs" }
+    AiFeedbackReceipt:
+      type: object
+      properties:
+        runId: { type: string }
+        rating: { type: string, enum: [up, down] }
+        updatedAt: { type: string, format: date-time }
+    AiOpsMetrics:
+      type: object
+      description: Agregats sur [from, to) ; les taux sont des fractions entre 0 et 1 (null si non definis).
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        runs: { type: integer }
+        truncated: { type: boolean }
+        byKind: { type: object, additionalProperties: { type: integer }, example: { chat: 36, explain: 6 } }
+        byMode: { type: object, additionalProperties: { type: integer } }
+        byOutcome: { type: object, additionalProperties: { type: integer }, example: { OK: 40, PROVIDER_ERROR: 1, TIMEOUT: 1, REFUSED: 0 } }
+        byPrompt: { type: object, additionalProperties: { type: integer }, example: { assistant.v2: 36 } }
+        errorRate: { type: number, nullable: true }
+        latencyP50Ms: { type: integer, nullable: true }
+        latencyP95Ms: { type: integer, nullable: true }
+        inputTokens: { type: integer }
+        outputTokens: { type: integer }
+        estimatedCost: { type: number, nullable: true, description: "Estimation a partir des prix configures (AI_PRICE_*), 0 en mode mock" }
+        perDay:
+          type: array
+          items:
+            type: object
+            properties:
+              day: { type: string, format: date }
+              runs: { type: integer }
+              errors: { type: integer }
+              inputTokens: { type: integer }
+              outputTokens: { type: integer }
+              estimatedCost: { type: number, nullable: true }
+        tools:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              calls: { type: integer }
+              errors: { type: integer }
+              averageLatencyMs: { type: integer }
+        keywordFallbackRate: { type: number, nullable: true }
+        feedbackUp: { type: integer }
+        feedbackDown: { type: integer }
+        feedbackFromHitl: { type: integer }
+        feedbackRate: { type: number, nullable: true }
+        positiveFeedbackRate: { type: number, nullable: true }
+        hitl: { $ref: '#/components/schemas/HitlMetrics' }
+        hitlNote: { type: string, description: "Present si les metriques HITL de CORE sont indisponibles" }
+    HitlMetrics:
+      type: object
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        proposals: { type: integer }
+        truncated: { type: boolean }
+        byOrigin: { type: object, additionalProperties: { type: integer } }
+        byState: { type: object, additionalProperties: { type: integer } }
+        decided: { type: integer }
+        approvalRate: { type: number, nullable: true }
+        modificationRate: { type: number, nullable: true }
+        rejectionRate: { type: number, nullable: true }
+        medianDecisionSeconds: { type: integer, nullable: true }
+        expired: { type: integer }
+        blocked: { type: integer }
+        rejectionReasons:
+          type: array
+          items:
+            type: object
+            properties:
+              reason: { type: string }
+              count: { type: integer }
+    Alert:
+      type: object
+      properties:
+        alertId: { type: string }
+        zoneId: { type: string }
+        property: { type: string, enum: [temperature, humidity] }
+        rule: { type: string, enum: [OUT_OF_RANGE, RATE_OF_CHANGE] }
+        severity: { type: string, enum: [WARNING, CRITICAL] }
+        state: { type: string, enum: [OPEN, ACKNOWLEDGED, RESOLVED] }
+        message: { type: string }
+        openedAt: { type: string, format: date-time }
+        lastValue: { type: number }
+        unit: { type: string }
+        lastDeviceId: { type: string }
+        lastObservedAt: { type: string, format: date-time }
+        acknowledgedBy: { type: string }
+        acknowledgedAt: { type: string, format: date-time }
+        resolvedAt: { type: string, format: date-time }
+        actionNote: { type: string, description: "Lien vers la proposition d'action ouverte pour cette alerte, le cas echeant" }
+    ZoneThreshold:
+      type: object
+      required: [property, min, max, target, hysteresis, maxRatePerHour, consecutiveBreaches]
+      properties:
+        zoneId: { type: string, description: "Facultatif ; s'il est present il doit etre egal au zoneId du chemin" }
+        property: { type: string, enum: [temperature, humidity] }
+        min: { type: number }
+        max: { type: number }
+        target: { type: number, description: "Strictement entre min et max ; cible de la politique de regulation" }
+        hysteresis: { type: number, minimum: 0, description: "L'alerte se resout dans [min + hysteresis, max - hysteresis]" }
+        maxRatePerHour: { type: number, exclusiveMinimum: true, minimum: 0, description: "Variation maximale admise par heure (meme unite)" }
+        consecutiveBreaches: { type: integer, minimum: 1, maximum: 10, description: "Mesures consecutives hors plage avant d'ouvrir une alerte" }
+        updatedBy: { type: string, readOnly: true }
+        updatedAt: { type: string, format: date-time, readOnly: true }
+    ZoneThresholds:
+      type: object
+      required: [thresholds]
+      properties:
+        zoneId: { type: string }
+        thresholds: { type: array, minItems: 1, items: { $ref: '#/components/schemas/ZoneThreshold' } }
+        updatedBy: { type: string, readOnly: true }
+    ProposalState:
+      type: string
+      enum: [PENDING, APPROVED, QUEUED, EXECUTING, DONE, FAILED, REJECTED, EXPIRED, CANCELLED, BLOCKED]
+    ClimateParameters:
+      type: object
+      properties:
+        mode: { type: string, enum: [cool, heat] }
+        targetTemperature: { type: number, description: "Consigne en °C, arrondie a 0,1 et bornee par CORE" }
+        rampLimitPerHour: { type: number, readOnly: true, description: "Repris du maxRatePerHour du seuil ; jamais modifiable" }
+    ProposalDecision:
+      type: object
+      properties:
+        by: { type: string }
+        role: { type: string }
+        decision: { type: string, enum: [APPROVE, MODIFY_APPROVE, REJECT, SYSTEM] }
+        parameters: { $ref: '#/components/schemas/ClimateParameters' }
+        reason: { type: string }
+        at: { type: string, format: date-time }
+        state: { $ref: '#/components/schemas/ProposalState' }
+    ActionProposal:
+      type: object
+      properties:
+        proposalId: { type: string }
+        zoneId: { type: string }
+        deviceId: { type: string, example: sim-hvac-02 }
+        actionType: { type: string, enum: [CLIMATE_SET_TARGET] }
+        parameters: { $ref: '#/components/schemas/ClimateParameters' }
+        origin: { type: string, enum: [POLICY, AGENT] }
+        requestedBy: { type: string, description: "Utilisateur au nom duquel l'assistant a demande la proposition (origin AGENT)" }
+        alertId: { type: string }
+        rationale: { type: string, description: "Calcule par la politique (jamais redige par le LLM)" }
+        requestReason: { type: string }
+        agentExplanation: { type: string }
+        sources: { type: array, items: { type: string } }
+        explainedAt: { type: string, format: date-time }
+        explanationRunId: { type: string }
+        risks: { type: array, items: { type: string } }
+        state: { $ref: '#/components/schemas/ProposalState' }
+        version: { type: integer }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        decisions: { type: array, items: { $ref: '#/components/schemas/ProposalDecision' } }
+        commandIds: { type: array, items: { type: string } }
+        executionResult: { type: string }
+        baselineValue: { type: number }
+        executedAt: { type: string, format: date-time }
+        verifiedAt: { type: string, format: date-time }
+        commands: { type: array, items: { $ref: '#/components/schemas/ControlCommand' } }
+    ProposalApproveRequest:
+      type: object
+      properties:
+        parameters:
+          type: object
+          description: Uniquement mode et targetTemperature ; toute autre cle est refusee (400 INVALID_PARAMETERS)
+          properties:
+            mode: { type: string, enum: [cool, heat] }
+            targetTemperature: { type: number }
+          additionalProperties: false
+    ProposalRejectRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    ProposalExplanation:
+      type: object
+      properties:
+        proposalId: { type: string }
+        explanation: { type: string }
+        sources: { type: array, items: { type: string } }
+        mode: { type: string, enum: [ollama, openai, gemini, mock] }
+        toolsUsed: { type: array, items: { type: string } }
+        explainedAt: { type: string, format: date-time }
+        runId: { type: string }
+    ZoneControl:
+      type: object
+      properties:
+        zoneId: { type: string }
+        stopped: { type: boolean }
+        changedBy: { type: string }
+        changedAt: { type: string, format: date-time }
+        globallyDisabled: { type: boolean, description: "true si CONTROL_ENABLED=false (aucune commande n'est envoyee)" }
+    ControlCommand:
+      type: object
+      properties:
+        commandId: { type: string }
+        proposalId: { type: string }
+        deviceId: { type: string }
+        zoneId: { type: string }
+        action: { type: string, enum: [setMode, setTargetTemperature], description: "Action declaree dans la TD de l'actionneur" }
+        input: { description: "Valeur de l'action (mode ou consigne)" }
+        seq: { type: integer }
+        state: { type: string, enum: [QUEUED, DISPATCHED, DONE, REJECTED, EXPIRED, CANCELLED] }
+        version: { type: integer }
+        issuedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        dispatchedAt: { type: string, format: date-time }
+        ackStatus: { type: string, enum: [ACCEPTED, REJECTED, DONE] }
+        ackReason: { type: string }
+        ackAt: { type: string, format: date-time }
+        appliedAt: { type: string, format: date-time }
+    CommandAck:
+      type: object
+      required: [deviceId, zoneId, status]
+      properties:
+        deviceId: { type: string }
+        zoneId: { type: string }
+        status: { type: string, enum: [ACCEPTED, REJECTED, DONE] }
+        reason: { type: string }
+        appliedAt: { type: string, format: date-time }
+    DevicePresence:
+      type: object
+      required: [zoneId, status]
+      properties:
+        deviceId: { type: string }
+        zoneId: { type: string }
+        status: { type: string, enum: [online, offline] }
+        at: { type: string, format: date-time, readOnly: true }
     JsonRpcRequest:
       type: object
       required: [jsonrpc, method]
@@ -467,7 +1180,21 @@ components:
     ErrorResponse:
       type: object
       properties:
-        error: { type: string, enum: [INVALID_SCHEMA, INVALID_TD, UNAUTHORIZED, FORBIDDEN, DEVICE_NOT_TRUSTED, NOT_FOUND, INVALID_STATE, OUT_OF_RANGE, UNDECLARED_PROPERTY, INTERNAL_ERROR, AI_UNAVAILABLE] }
+        error:
+          type: string
+          enum: [INVALID_SCHEMA, INVALID_TD, INVALID_THRESHOLD, INVALID_PARAMETERS, UNAUTHORIZED, FORBIDDEN,
+                 DEVICE_NOT_TRUSTED, NOT_FOUND, INVALID_STATE, EXPIRED, BLOCKED, NOT_ACTIONABLE,
+                 IDEMPOTENCY_CONFLICT, IDEMPOTENCY_IN_PROGRESS, CONVERSATION_BUSY, OUT_OF_RANGE,
+                 UNDECLARED_PROPERTY, INTERNAL_ERROR, AI_UNAVAILABLE, SERVICE_UNAVAILABLE]
+          description: |
+            INVALID_THRESHOLD : seuil refuse (400). INVALID_PARAMETERS : parametres modifies hors bornes
+            ou non modifiables (400). EXPIRED : proposition expiree (409). BLOCKED : revalidation refusee
+            a l'approbation (controle desactive, zone arretee, actionneur non simule, non actif, hors ligne
+            ou hors zone, TD sans setMode/setTargetTemperature, donnees perimees, alerte resolue) (409).
+            NOT_ACTIONABLE : demande de l'agent impossible (aucun seuil, donnees perimees, aucun
+            actionneur) (409). IDEMPOTENCY_* : cle deja
+            utilisee avec un autre contenu ou encore en cours (409). SERVICE_UNAVAILABLE : CORE ou
+            stockage indisponible (503).
         message: { type: string }
     LoginRequest:
       type: object
@@ -479,9 +1206,9 @@ components:
       type: object
       required: [accessToken, tokenType, expiresIn, user]
       properties:
-        accessToken: { type: string, description: Short-lived signed access token; default lifetime 900 seconds }
+        accessToken: { type: string, description: "Short-lived signed access token; default lifetime 900 seconds" }
         tokenType: { type: string, enum: [Bearer] }
-        expiresIn: { type: integer, minimum: 60, maximum: 3600, description: Token lifetime in seconds }
+        expiresIn: { type: integer, minimum: 60, maximum: 3600, description: "Token lifetime in seconds" }
         user: { $ref: '#/components/schemas/UserAccount' }
     ClientProvisionRequest:
       type: object
@@ -489,7 +1216,7 @@ components:
       properties:
         name: { type: string, minLength: 1, maxLength: 120 }
         email: { type: string, format: email, maxLength: 254 }
-        password: { type: string, minLength: 12, maxLength: 72, writeOnly: true, description: Maximum 72 UTF-8 bytes for BCrypt }
+        password: { type: string, minLength: 12, maxLength: 72, writeOnly: true, description: "Maximum 72 UTF-8 bytes for BCrypt" }
         zoneIds:
           type: array
           uniqueItems: true
@@ -556,7 +1283,7 @@ components:
       type: object
       required: [name, location]
       properties:
-        zoneId: { type: string, description: Optionnel - doit etre egal au zoneId du chemin }
+        zoneId: { type: string, description: "Optionnel - doit etre egal au zoneId du chemin" }
         name: { type: string, minLength: 1, maxLength: 100 }
         location: { $ref: '#/components/schemas/Location' }
     ThingAnnouncement:
@@ -582,9 +1309,9 @@ components:
       properties:
         '@context':
           description: https://www.w3.org/2022/wot/td/v1.1, ou un tableau qui commence par cette URI
-        oneOf:
-          - { type: string }
-          - { type: array, items: {} }
+          oneOf:
+            - { type: string }
+            - { type: array, items: {} }
         '@type': { type: string }
         id: { type: string, format: uri, example: 'urn:museum:device:bme280-01' }
         title: { type: string }

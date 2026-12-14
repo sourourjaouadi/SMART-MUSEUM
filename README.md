@@ -16,7 +16,8 @@ Smart Museum brings together IoT sensing, secure data services, and focused web 
 | **Data path** | Sensors or simulator → MQTT → Node-RED → Jakarta EE API → MongoDB. |
 | **User experience** | Installable Client and Admin Progressive Web Apps (PWAs). |
 | **Backend** | Java 25, Jakarta EE 11, WildFly, MongoDB, and Maven. |
-| **Assistant** | Optional LangChain4j assistant, MCP tools, and RAG over approved Markdown guides. |
+| **Assistant** | Optional LangChain4j assistant, MCP tools, and RAG over approved Markdown guides, with versioned prompts, run tracing, and an evaluation gate in CI (LLMOps). |
+| **Climate control** | Threshold alerts and climate action proposals that run only after an ADMIN approves them (Human-in-the-Loop), on simulated actuators only, with a kill switch per zone. |
 | **Environments** | Isolated local development and a documented AWS production deployment. |
 
 ## How the system fits together
@@ -246,15 +247,15 @@ The initial guide retrieval is performed by the API before the model response. M
 
 | Component | Location | Responsibility |
 |---|---|---|
-| **Gateway agent** | [`gateway-agent/`](gateway-agent/) | Python service for reading a BME280 or generating simulated readings; publishes telemetry, device status, and Thing Descriptions. |
-| **MQTT broker** | [`mosquitto/`](mosquitto/) | Carries device telemetry and announcements using MQTT. |
-| **Integration flow** | [`node-red/`](node-red/) | Validates inbound messages, assigns provenance, forwards them to the API, retries transient failures, and logs rejected messages. |
+| **Gateway agent** | [`gateway-agent/`](gateway-agent/) | Python service for reading a BME280 or generating simulated readings; publishes telemetry, device status, and Thing Descriptions. Optional simulated HVAC actuator (`sim-hvac-02`) driven by approved MQTT commands. |
+| **MQTT broker** | [`mosquitto/`](mosquitto/) | Carries device telemetry and announcements, plus approved commands (`cmd`) and acknowledgements (`ack`), using MQTT. |
+| **Integration flow** | [`node-red/`](node-red/) | Validates inbound messages, assigns provenance, forwards them to the API, retries transient failures, and logs rejected messages. A separate tab relays approved commands to actuators and their acknowledgements to the API. |
 | **Shared contracts** | [`middleware/contracts/`](middleware/contracts/) | Shared request/response types used by the separately deployed Java applications. |
 | **Public API** | [`middleware/api/`](middleware/api/) | REST endpoints, authentication bridge, ingestion, assistant, MCP server, and HTTP clients for CORE and IAM. |
 | **Identity and access** | [`middleware/iam/`](middleware/iam/) | User accounts, password hashing, JWT issue/validation, roles, and zone permissions. |
-| **Museum core** | [`middleware/core/`](middleware/core/) | Museum business rules, measurement validation, device discovery, Thing Descriptions, zones, and persistence. |
-| **Client PWA** | [`pwa-client/`](pwa-client/) | CLIENT-facing conservation dashboard, readings, history, and assistant panel. |
-| **Admin PWA** | [`pwa-admin/`](pwa-admin/) | ADMIN-facing device approval, zone/location management, and CLIENT account creation. |
+| **Museum core** | [`middleware/core/`](middleware/core/) | Museum business rules, measurement validation, device discovery, Thing Descriptions, zones, thresholds, alerts, action proposals, command outbox, and persistence. |
+| **Client PWA** | [`pwa-client/`](pwa-client/) | CLIENT-facing conservation dashboard, readings, history, alerts, and assistant panel with answer feedback. |
+| **Admin PWA** | [`pwa-admin/`](pwa-admin/) | ADMIN-facing device approval, zone/location management, CLIENT account creation, alerts, zone thresholds, action decisions (approve, modify, reject, kill switch), and AI Ops metrics. |
 | **Database** | MongoDB configuration in [`middleware/`](middleware/) and [`deployment/`](deployment/) | CORE owns museum records; IAM owns user records. Assistant conversation persistence is also supported by the API. |
 | **Build and operations** | [`deployment/`](deployment/) | Local setup, release build, WildFly configuration, deployment, health checks, and recovery scripts. |
 
@@ -289,9 +290,18 @@ The API base path is `/api`. The authoritative endpoint contract is [`contracts/
 | `GET /api/measurements?...` | Bearer JWT | Read filtered measurement history. |
 | `POST /api/ai/chat` | Bearer JWT | Ask the conservation assistant. |
 | `POST /api/mcp` | Bearer JWT | MCP Streamable HTTP endpoint for compatible clients. |
+| `GET /api/alerts`, `GET/PUT /api/zones/{zoneId}/thresholds` | Bearer JWT (writes: ADMIN) | Climate alerts and zone thresholds, filtered by zone. |
+| `GET /api/actions`, `POST /api/actions/{id}/approve` and related | Bearer JWT (decisions: ADMIN) | Action proposals and human decisions; see [`DOCS/CLIMATE_AGENT_HITL.md`](DOCS/CLIMATE_AGENT_HITL.md). |
+| `POST /api/ai/feedback`, `GET /api/ai/ops/metrics` | Bearer JWT (metrics: ADMIN) | Assistant feedback and LLMOps metrics; see [`DOCS/LLMOPS.md`](DOCS/LLMOPS.md). |
+| `/api/control/commands/...`, `/api/control/devices/{id}/presence` | Control service token | Node-RED command bridge; not browser endpoints. |
 | `POST /api/ingest/measurements`, `POST /api/things` | Ingestion service token | Device data and Thing Description ingestion; not browser endpoints. |
 
-All MCP tools are read-only: `listMyZones`, `getLatestMeasurements`, `getHistoricalMeasurements`, `getDeviceStatus`, and `searchApprovedGuidance`. Authorization is checked server-side; an AI model cannot grant itself access to another zone.
+The MCP tools are read-only except one:
+
+- read-only: `listMyZones`, `getLatestMeasurements`, `getHistoricalMeasurements`, `getDeviceStatus`, `searchApprovedGuidance`, `getActiveAlerts`, `getZoneThresholds` and `getActionProposals`;
+- `requestClimateAction` only creates a `PENDING` proposal that an ADMIN must approve. There is no tool to approve or execute an action.
+
+Authorization is checked server-side; an AI model cannot grant itself access to another zone.
 
 ### Application URLs
 
@@ -401,15 +411,18 @@ Deployment, release verification, and runtime acceptance checks are documented u
 - ADMIN/CLIENT roles and CLIENT zone permissions are enforced by the backend on each request.
 - Newly discovered devices require ADMIN approval before their measurements are trusted.
 - Passwords are stored as BCrypt hashes. Secrets belong in local/server environment configuration or a secret manager, never in Git, browser bundles, logs, or this README.
-- MCP tools are read-only, scoped to the authenticated user, bounded in request/result size, and audited. The AI provider key is server-side configuration.
+- MCP tools are scoped to the authenticated user, bounded in request/result size, and audited; the only writing tool creates a proposal, never a command. The AI provider key is server-side configuration.
+- No actuator command is sent without an explicit ADMIN approval, revalidated just before sending. Only simulated `sim-*` actuators can be controlled (`CONTROL_SIMULATED_ONLY=true`). The Node-RED bridge uses its own control token.
+- `ai_runs` traces contain no question, answer, or prompt text and no raw user id (HMAC hash only).
 - Development and production databases/configuration are separate. Use the isolated DEV MongoDB sandbox for local testing.
 
 ## Current scope and known limitations
 
 - Real BME280 hardware is supported by the gateway, but deployed demonstration readings may be simulated; provenance is represented explicitly.
-- The MQTT device-status topic is published, but middleware status ingestion is not yet connected.
-- Alerts and threshold-triggered notifications are not implemented; the Client alerts panel is a placeholder.
-- The Admin user-list and threshold pages are not backed by endpoints.
+- The MQTT device-status topic is relayed to the middleware only as device presence for HITL revalidation (control bridge); general status ingestion is not connected.
+- Alerts are shown in the PWAs, but no e-mail or push notification is sent.
+- Climate control drives simulated actuators only; no real HVAC is controlled. Control is off by default in production.
+- The Admin user-list page is not backed by an endpoint.
 - The assistant only has the approved guides in [`guides/`](middleware/api/src/main/resources/guides/); it should not be presented as covering topics outside them. The vector index is in memory, not a persistent vector database.
 
 ## Repository map
@@ -437,6 +450,8 @@ SMART-MUSEUM/
 
 - [Project architecture and context](DOCS/PROJECT_ARCHITECTURE_AND_CONTEXT.md)
 - [Assistant, MCP, and RAG guide](DOCS/AI_MCP.md)
+- [Climate monitoring and Human-in-the-Loop control](DOCS/CLIMATE_AGENT_HITL.md)
+- [LLMOps: prompts, tracing, metrics, and evaluation](DOCS/LLMOPS.md)
 - [RAG test report](DOCS/RAG_TEST_REPORT.md)
 - [Client PWA guide](DOCS/pwa-client.md)
 - [Admin PWA guide](DOCS/ADMIN_PWA.md)

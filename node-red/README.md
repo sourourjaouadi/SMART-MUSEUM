@@ -1,7 +1,11 @@
 # node-red : flux d'ingestion (P1)
 
-`flows.json` contient un seul onglet « Smart Museum - ingestion (P1) » : l'ingestion des mesures (A6, A7),
-le statut des appareils (A3) et le relais des annonces de Thing Description (P1.3).
+`flows.json` contient deux onglets :
+
+- « Smart Museum - ingestion (P1) » : l'ingestion des mesures (A6, A7), le statut des appareils (A3) et le
+  relais des annonces de Thing Description (P1.3) ;
+- « Smart Museum - pont de commandes HITL (P2) » : un ajout séparé qui relaie les commandes **approuvées par
+  un humain** vers les actionneurs simulés (voir plus bas). L'onglet d'ingestion n'a pas été modifié.
 
 ```
 mqtt in museum/v1/+/+/telemetry (QoS 1)
@@ -52,6 +56,30 @@ http request -> « Aiguiller la réponse (TD) »
 * **Test manuel** : le bouton `TEST annonce TD` annonce le nouvel appareil simulé `sim-bme280-03`
   (`salle-02`), qui apparaît en `pending` dans `GET /api/devices?status=pending` et dans la PWA admin.
 
+## Pont de commandes HITL (onglet séparé)
+
+Ce pont ne décide rien. Il relaie seulement les commandes que le middleware a déjà mises en file, après
+l'approbation d'un ADMIN et une nouvelle validation (voir `DOCS/CLIMATE_AGENT_HITL.md`).
+
+```
+inject (toutes les 5 s, espacé par CONTROL_POLL_SECONDS)
+   -> GET /api/control/commands/pending (X-Control-Token)
+   -> « Commandes a publier » -> mqtt out museum/v1/{zoneId}/{deviceId}/cmd (QoS 1, non retenu)
+                              -> POST /api/control/commands/{id}/dispatched
+mqtt in museum/v1/+/+/ack (QoS 1)    -> « Valider l'acquittement »      -> POST /api/control/commands/{id}/ack
+mqtt in museum/v1/+/+/status (retenu) -> « Valider le statut (presence) » -> POST /api/control/devices/{id}/presence
+réponses : 200/204 succès ; 400/404/409/422 journalisés sans nouvel essai ; 401 alerte de configuration ;
+           5xx / réseau -> nouvel essai (même corps, attente croissante, CONTROL_MAX_ATTEMPTS)
+```
+
+* **Jeton** : `CONTROL_SERVICE_TOKEN`, même valeur que dans le middleware, différent du jeton d'ingestion. Il
+  n'est lu que dans l'environnement. Vide, le pont est inactif : il ne relève rien et ne publie rien.
+* **Commandes** : une commande mal formée ou expirée n'est jamais publiée, elle est journalisée. L'appareil et
+  la zone d'un acquittement sont tirés du topic et non du message.
+* **Rejets** : même fichier `rejected.jsonl` que l'ingestion.
+* **Variables lues** : `CONTROL_SERVICE_TOKEN`, `CONTROL_POLL_SECONDS` (5 par défaut, minimum 5),
+  `CONTROL_MAX_ATTEMPTS` (10 par défaut).
+
 ## Lancer en local
 
 Depuis la racine du dépôt (Docker requis) :
@@ -78,9 +106,13 @@ Production (MQTT sur TLS 8883, comptes, ACL, éditeur non public) : [`../mosquit
 node --test node-red/test/flows.test.mjs
 ```
 
-31 tests, sans Node-RED ni broker : structure de `flows.json` (fils, onglets, abonnements QoS 1, aucun secret),
-logique de chaque nœud `function` (validation, `source`, aiguillage 200/202/400/401/403/422/5xx, nouveaux
-essais avec le même `measurementId`, abandon, journal) et relais des annonces TD.
+53 tests, sans Node-RED ni broker :
+
+- structure de `flows.json` : fils, onglets, abonnements QoS 1, aucun secret ;
+- logique de chaque nœud `function` : validation, `source`, aiguillage 200/202/400/401/403/422/5xx, nouveaux
+  essais avec le même `measurementId`, abandon, journal ;
+- relais des annonces TD ;
+- pont HITL : relevé, publication ordonnée, commandes expirées, acquittements, présence, nouveaux essais.
 
 Après avoir modifié le flux dans l'éditeur (Deploy), `flows.json` est réécrit : relire le diff et relancer les
 tests avant de commiter. Ne jamais commiter `flows_cred.json` ni les fichiers `.config.*.json` (ignorés par Git).
