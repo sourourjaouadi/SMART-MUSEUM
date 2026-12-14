@@ -88,6 +88,13 @@ public class InternalServiceClient {
     public AgentActionResult requestAgentAction(AgentActionRequest body) {
         return corePost("internal/core/control/proposals/agent-requests", body, AgentActionResult.class);
     }
+    public HitlMetrics hitlMetrics(String from, String to) {
+        try (Client c = client()) {
+            var target = c.target(base("CORE_SERVICE_URL")).path("internal/core/control/metrics")
+                    .queryParam("from", from).queryParam("to", to);
+            return read(invoke(target, MediaType.APPLICATION_JSON_TYPE), HitlMetrics.class);
+        }
+    }
     public ActionProposal saveExplanation(String id, ProposalExplanation body) {
         return corePost("internal/core/control/proposals/" + segment(id) + "/explanation", body, ActionProposal.class);
     }

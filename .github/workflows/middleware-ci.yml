@@ -66,9 +66,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Atomic MongoDB stores (alerts, then HITL proposals and commands) against a real MongoDB 7,
-  # through the same DEV sandbox address the integration tests require (localhost:27018).
+  # Atomic MongoDB stores (alerts, HITL proposals and commands, LLMOps runs and feedback) against a
+  # real MongoDB 7, through the same DEV sandbox address the integration tests require (localhost:27018).
+  # Runs after build-and-validate, which saves the complete Maven cache first; this job only restores it.
   mongo-integration:
+    needs: build-and-validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -90,20 +92,32 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          # Pas de "cache: maven" ici : ce job ne resout que contracts et core. Il finirait le premier
-          # et enregistrerait sous la cle partagee (hash des pom.xml) un cache incomplet, jamais
-          # remplace ensuite, qui obligerait les autres jobs a tout retelecharger (HTTP 429 de Central).
+          # Cache restaure seulement : build-and-validate (needs) l'a deja enregistre complet sous la
+          # cle partagee (hash des pom.xml). Avant, ce job finissait le premier et enregistrait un cache
+          # incomplet qui obligeait les autres jobs a tout retelecharger (HTTP 429 de Central).
+          cache: maven
 
       - name: MongoDB integration tests (CORE stores)
         run: >-
           mvn -B -f middleware/pom.xml -pl core -am test
           -Dmongo.integration=true -Dtest='Mongo*IntegrationTest' -Dsurefire.failIfNoSpecifiedTests=false
 
+      # ai_runs / ai_feedback (Phase 5) : collections temporaires dans le bac a sable DEV.
+      - name: MongoDB integration tests (API LLMOps store)
+        env:
+          SMART_MUSEUM_ENV: dev
+          JNOSQL_DOCUMENT_DATABASE: museum_m2_sandbox
+        run: >-
+          mvn -B -f middleware/pom.xml -pl api -am test
+          -Dmongo.integration=true -Dtest='MongoAiRunStoreIntegrationTest' -Dsurefire.failIfNoSpecifiedTests=false
+
       - name: Upload test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: middleware-mongo-integration-reports-${{ github.sha }}
-          path: middleware/core/target/surefire-reports/
+          path: |
+            middleware/core/target/surefire-reports/
+            middleware/api/target/surefire-reports/
           if-no-files-found: warn
           retention-days: 7

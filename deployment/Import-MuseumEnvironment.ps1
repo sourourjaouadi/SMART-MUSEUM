@@ -27,7 +27,9 @@ $allowed = @(
     'HITL_PROPOSAL_TTL_MINUTES', 'HITL_REQUIRE_TWO_APPROVERS', 'CONTROL_SETPOINT_MIN', 'CONTROL_SETPOINT_MAX',
     'CONTROL_EFFECT_WINDOW_MINUTES',
     # Assistant (deja presents dans dev.env.example et prod.env.example, absents de cette liste jusqu'ici).
-    'AI_MODE', 'AI_BASE_URL', 'AI_MODEL', 'AI_API_KEY', 'AI_EMBEDDING_MODEL', 'MCP_SERVER_URL', 'MCP_ALLOWED_ORIGINS'
+    'AI_MODE', 'AI_BASE_URL', 'AI_MODEL', 'AI_API_KEY', 'AI_EMBEDDING_MODEL', 'MCP_SERVER_URL', 'MCP_ALLOWED_ORIGINS',
+    # LLMOps (facultatifs).
+    'AI_PROMPT_VERSION', 'AI_PRICE_INPUT_PER_MTOK', 'AI_PRICE_OUTPUT_PER_MTOK', 'AI_RUNS_TTL_DAYS'
 )
 $allowed | ForEach-Object { [Environment]::SetEnvironmentVariable($_, $null, 'Process') }
 $seen = @{}

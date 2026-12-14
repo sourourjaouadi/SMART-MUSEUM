@@ -75,9 +75,10 @@ class AiChatResourceTest {
             assertEquals(200, success.getStatus());
             assertSame(first, success.getEntity());
         }
-        assertEquals(Set.of("answer", "conversationId", "sources", "sourceReferences", "toolsUsed", "mode"),
+        assertEquals(Set.of("answer", "conversationId", "sources", "sourceReferences", "toolsUsed", "mode", "runId"),
                 fieldNames(firstJson));
         assertTrue(firstJson.path("answer").asText().contains("Mesures observées"));
+        assertTrue(firstJson.path("runId").asText().matches("[0-9a-f-]{36}"), "runId LLMOps (Phase 5), champ additionnel");
         assertTrue(firstJson.path("conversationId").asText().matches("[A-Za-z0-9_-]{1,64}"));
         assertEquals("mock", firstJson.path("mode").asText());
         assertTrue(firstJson.path("toolsUsed").isArray());

@@ -25,7 +25,7 @@ class ActionExplainResourceTest {
         r.explainer = new ActionExplainService() {
             @Override public Explanation explain(AuthenticatedUser user, String proposalId) {
                 calls.add(user.userId() + ":" + proposalId);
-                return new Explanation(proposalId, "texte", List.of("Guide"), "mock", List.of(), "2026-12-14T10:00:00Z");
+                return new Explanation(proposalId, "texte", List.of("Guide"), "mock", List.of(), "2026-12-14T10:00:00Z", "run-1");
             }
         };
         return r;

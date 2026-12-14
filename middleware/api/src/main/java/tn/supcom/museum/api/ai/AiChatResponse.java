@@ -16,6 +16,8 @@ public class AiChatResponse {
     public List<GuidanceIndex.Hit> sourceReferences = List.of();
     public String mode = "";
     public String conversationId = "";
+    /** Identifiant de l'execution enregistree (ai_runs), a utiliser pour POST /api/ai/feedback. */
+    public String runId;
 
     public AiChatResponse() { }
 

@@ -137,12 +137,13 @@ class AiHitlAssistantTest {
 
     @Test
     void systemPromptV2KeepsV1RulesAndAddsTheHumanDecision() {
-        String v2 = AiChatService.SYSTEM_PROMPT;
+        String v2 = PromptRegistry.instance().latest(PromptRegistry.ASSISTANT).text();
+        String v1 = PromptRegistry.instance().version(PromptRegistry.ASSISTANT, 1).orElseThrow().text();
         assertTrue(v2.contains("« Mesures observées » puis « Recommandations »"));
         assertTrue(v2.contains("Tu ne peux ni approuver, ni rejeter, ni exécuter, ni arrêter une action"));
         assertTrue(v2.contains("requestClimateAction"));
         assertTrue(v2.contains("sauf si getActionProposals montre l'état DONE"));
-        assertTrue(AiChatService.SYSTEM_PROMPT_V1.endsWith("et tu ne déclenches aucune action."));
-        assertNotEquals(AiChatService.SYSTEM_PROMPT_V1, v2);
+        assertTrue(v1.endsWith("et tu ne déclenches aucune action."));
+        assertNotEquals(v1, v2);
     }
 }

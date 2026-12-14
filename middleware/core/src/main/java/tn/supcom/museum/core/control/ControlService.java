@@ -18,6 +18,7 @@ import tn.supcom.museum.core.model.CommandAck;
 import tn.supcom.museum.core.model.ControlCommand;
 import tn.supcom.museum.core.model.Device;
 import tn.supcom.museum.core.model.DevicePresence;
+import tn.supcom.museum.core.model.HitlMetrics;
 import tn.supcom.museum.core.model.Measurement;
 import tn.supcom.museum.core.model.ProposalDecision;
 import tn.supcom.museum.core.model.ProposalDecisionRequest;
@@ -331,6 +332,7 @@ public class ControlService implements ClimateMonitor.AlertListener {
             p.agentExplanation = text;
             p.sources = sources;
             p.explainedAt = clock.get().toString();
+            p.explanationRunId = explanation.runId != null && ID.matcher(explanation.runId).matches() ? explanation.runId : null;
             Optional<ActionProposal> saved = store.replace(p, state, version);
             if (saved.isPresent()) return saved.get();
         }
@@ -357,6 +359,70 @@ public class ControlService implements ClimateMonitor.AlertListener {
     private ActionProposal require(String proposalId) {
         if (proposalId == null || !ID.matcher(proposalId).matches()) throw ApiException.badRequest("proposalId invalide");
         return store.find(proposalId).orElseThrow(() -> ApiException.notFound("Proposition inconnue : " + proposalId));
+    }
+
+    static final int METRICS_LIMIT = 5000;
+
+    /** Indicateurs HITL des propositions creees dans [from, to[ (aucune identite de decideur). */
+    public HitlMetrics metrics(Instant from, Instant to) {
+        if (from == null || to == null || !from.isBefore(to)) throw ApiException.badRequest("periode invalide : from < to");
+        List<ActionProposal> proposals = store.createdBetween(from, to, METRICS_LIMIT + 1);
+        HitlMetrics m = new HitlMetrics();
+        m.from = from.toString();
+        m.to = to.toString();
+        m.truncated = proposals.size() > METRICS_LIMIT;
+        if (m.truncated) proposals = proposals.subList(0, METRICS_LIMIT);
+        m.proposals = proposals.size();
+        int approved = 0, modified = 0, rejected = 0;
+        List<Long> delays = new ArrayList<>();
+        Map<String, Integer> reasons = new HashMap<>();
+        for (ActionProposal p : proposals) {
+            m.byOrigin.merge(p.origin == null ? "?" : p.origin, 1, Integer::sum);
+            m.byState.merge(p.state == null ? "?" : p.state, 1, Integer::sum);
+            if (EXPIRED.equals(p.state)) m.expired++;
+            if (BLOCKED.equals(p.state)) m.blocked++;
+            ProposalDecision first = null;
+            boolean wasModified = false, wasApproved = false, wasRejected = false;
+            for (ProposalDecision d : p.decisions) {
+                if (ProposalDecision.SYSTEM.equals(d.decision)) continue;
+                if (first == null) first = d;
+                if (ProposalDecision.MODIFY_APPROVE.equals(d.decision)) wasModified = true;
+                if (ProposalDecision.APPROVE.equals(d.decision) || ProposalDecision.MODIFY_APPROVE.equals(d.decision))
+                    wasApproved = true;
+                if (ProposalDecision.REJECT.equals(d.decision)) {
+                    wasRejected = true;
+                    if (d.reason != null) reasons.merge(ControlAudit.clean(d.reason.strip(), 80), 1, Integer::sum);
+                }
+            }
+            if (first == null) continue;
+            m.decided++;
+            if (wasRejected) rejected++;
+            else if (wasApproved) approved++;
+            if (wasModified && !wasRejected) modified++;
+            try {
+                delays.add(Math.max(0, Duration.between(Instant.parse(p.createdAt), Instant.parse(first.at)).toSeconds()));
+            } catch (RuntimeException ignored) {
+                // date illisible : la proposition n'entre pas dans le delai median
+            }
+        }
+        if (m.decided > 0) {
+            m.approvalRate = ratio(approved, m.decided);
+            m.modificationRate = ratio(modified, m.decided);
+            m.rejectionRate = ratio(rejected, m.decided);
+        }
+        if (!delays.isEmpty()) {
+            delays.sort(Long::compare);
+            int n = delays.size();
+            m.medianDecisionSeconds = n % 2 == 1 ? delays.get(n / 2) : (delays.get(n / 2 - 1) + delays.get(n / 2)) / 2;
+        }
+        reasons.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .limit(10).forEach(e -> m.rejectionReasons.add(new HitlMetrics.ReasonCount(e.getKey(), e.getValue())));
+        return m;
+    }
+
+    private static double ratio(int part, int total) {
+        return Math.round(part * 10_000.0 / total) / 10_000.0;
     }
 
     // =============================================================================================

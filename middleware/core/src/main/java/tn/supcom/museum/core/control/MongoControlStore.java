@@ -39,6 +39,8 @@ import java.util.Set;
 
 import static com.mongodb.client.model.Filters.and;
 import static com.mongodb.client.model.Filters.eq;
+import static com.mongodb.client.model.Filters.gte;
+import static com.mongodb.client.model.Filters.lt;
 import static com.mongodb.client.model.Filters.in;
 import static com.mongodb.client.model.Updates.combine;
 import static com.mongodb.client.model.Updates.set;
@@ -131,6 +133,14 @@ public class MongoControlStore implements ControlStore {
                 and(eq("_id", updated.proposalId), eq("state", expectedState), eq("version", expectedVersion)),
                 toDocument(updated), new FindOneAndReplaceOptions().returnDocument(ReturnDocument.AFTER));
         return Optional.ofNullable(replaced).map(MongoControlStore::toProposal);
+    }
+
+    @Override
+    public List<ActionProposal> createdBetween(Instant from, Instant to, int limit) {
+        List<ActionProposal> out = new ArrayList<>();
+        proposals().find(and(gte("createdAt", Date.from(from)), lt("createdAt", Date.from(to))))
+                .sort(new Document("createdAt", 1)).limit(limit).forEach(d -> out.add(toProposal(d)));
+        return out;
     }
 
     // ---- commandes ------------------------------------------------------------------------------
@@ -263,6 +273,7 @@ public class MongoControlStore implements ControlStore {
                 .append("rationale", p.rationale).append("requestReason", p.requestReason)
                 .append("agentExplanation", p.agentExplanation)
                 .append("sources", p.sources == null ? List.of() : p.sources).append("explainedAt", date(p.explainedAt))
+                .append("explanationRunId", p.explanationRunId)
                 .append("risks", p.risks == null ? List.of() : p.risks)
                 .append("state", p.state).append("version", p.version)
                 .append("createdAt", date(p.createdAt)).append("expiresAt", date(p.expiresAt))
@@ -296,6 +307,7 @@ public class MongoControlStore implements ControlStore {
         p.agentExplanation = d.getString("agentExplanation");
         p.sources = strings(d.getList("sources", String.class));
         p.explainedAt = text(d.getDate("explainedAt"));
+        p.explanationRunId = d.getString("explanationRunId");
         p.risks = strings(d.getList("risks", String.class));
         p.state = d.getString("state");
         Number version = d.get("version", Number.class);

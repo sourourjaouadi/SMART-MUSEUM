@@ -58,6 +58,13 @@ class InMemoryControlStore implements ControlStore {
     }
 
     @Override
+    public synchronized List<ActionProposal> createdBetween(Instant from, Instant to, int limit) {
+        return proposals.values().stream().map(InMemoryControlStore::copy)
+                .filter(p -> !Instant.parse(p.createdAt).isBefore(from) && Instant.parse(p.createdAt).isBefore(to))
+                .sorted(Comparator.comparing((ActionProposal p) -> Instant.parse(p.createdAt))).limit(limit).toList();
+    }
+
+    @Override
     public synchronized List<ActionProposal> findByAlert(String alertId) {
         return proposals.values().stream().map(InMemoryControlStore::copy).filter(p -> alertId.equals(p.alertId)).toList();
     }

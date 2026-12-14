@@ -52,6 +52,8 @@ public class ActionProposal {
     public String agentExplanation;
     public List<String> sources = new ArrayList<>();
     public String explainedAt;
+    /** Execution LLMOps (ai_runs) de la derniere explication. */
+    public String explanationRunId;
     public List<String> risks = new ArrayList<>();
     public String state;
     public long version;
