@@ -61,6 +61,10 @@ IAM_SERVICE_URL=https://localhost:8443/iam
 INTERNAL_TLS_CA_CERT=$CONF/tls/internal.crt
 INTER_SERVICE_TOKEN=$(random)
 INGEST_SERVICE_TOKEN=$(random)
+# Human-in-the-Loop control: off by default; the same token goes into the Node-RED .env (bridge).
+CONTROL_ENABLED=false
+CONTROL_SIMULATED_ONLY=true
+CONTROL_SERVICE_TOKEN=$(random)
 JWT_SIGNING_KEY_BASE64=$(openssl rand -base64 48 | tr -d "\n")
 JWT_ISSUER=smart-museum
 JWT_ACCESS_TOKEN_SECONDS=900

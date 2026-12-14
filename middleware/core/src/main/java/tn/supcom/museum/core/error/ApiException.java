@@ -18,4 +18,9 @@ public class ApiException extends RuntimeException {
     public static ApiException conflict(String msg) { return new ApiException(409, "INVALID_STATE", msg); }
     public static ApiException invalidThreshold(String msg) { return new ApiException(400, "INVALID_THRESHOLD", msg); }
     public static ApiException unavailable(String msg) { return new ApiException(503, "SERVICE_UNAVAILABLE", msg); }
+    public static ApiException invalidParameters(String msg) { return new ApiException(400, "INVALID_PARAMETERS", msg); }
+    /** Re-validation refusee a l'approbation : la proposition est passee BLOCKED, la raison est rendue a l'humain. */
+    public static ApiException blocked(String msg) { return new ApiException(409, "BLOCKED", msg); }
+    public static ApiException expired(String msg) { return new ApiException(409, "EXPIRED", msg); }
+    public static ApiException idempotencyConflict(String msg) { return new ApiException(409, "IDEMPOTENCY_CONFLICT", msg); }
 }

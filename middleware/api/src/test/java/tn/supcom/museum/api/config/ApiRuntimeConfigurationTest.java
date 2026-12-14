@@ -102,4 +102,26 @@ class ApiRuntimeConfigurationTest {
             throw new IllegalStateException("keytool failed: " + output);
         }
     }
+
+    @Test
+    void controlTokenIsOptionalButStrongAndDistinct() {
+        Map<String, String> env = dev();
+        assertDoesNotThrow(() -> ApiRuntimeConfiguration.validate(env::get), "absent : pont inactif");
+        env.put("CONTROL_SERVICE_TOKEN", "too-short");
+        assertThrows(IllegalStateException.class, () -> ApiRuntimeConfiguration.validate(env::get));
+        env.put("CONTROL_SERVICE_TOKEN", TOKEN);
+        assertThrows(IllegalStateException.class, () -> ApiRuntimeConfiguration.validate(env::get), "egal au jeton d'ingestion");
+        env.put("CONTROL_SERVICE_TOKEN", "another-secure-control-token-0123456");
+        assertDoesNotThrow(() -> ApiRuntimeConfiguration.validate(env::get));
+    }
+
+    @Test
+    void productionWithControlEnabledRequiresTheControlToken() {
+        Map<String, String> env = new HashMap<>();
+        env.put("CONTROL_ENABLED", "true");
+        assertThrows(IllegalStateException.class, () -> ApiRuntimeConfiguration.controlToken(env::get, "prod"));
+        assertDoesNotThrow(() -> ApiRuntimeConfiguration.controlToken(env::get, "dev"));
+        env.put("CONTROL_ENABLED", "false");
+        assertDoesNotThrow(() -> ApiRuntimeConfiguration.controlToken(env::get, "prod"));
+    }
 }

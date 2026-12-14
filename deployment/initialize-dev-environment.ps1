@@ -33,8 +33,12 @@ $rng.GetBytes($bytes)
 $signingKey = [Convert]::ToBase64String($bytes)
 $rng.GetBytes($bytes)
 $internalToken = [Convert]::ToBase64String($bytes)
+$rng.GetBytes($bytes)
+$controlToken = [Convert]::ToBase64String($bytes)
 $lines = $lines -replace '^INTER_SERVICE_TOKEN=.*$', "INTER_SERVICE_TOKEN=$internalToken"
 $lines = $lines -replace '^INGEST_SERVICE_TOKEN=.*$', "INGEST_SERVICE_TOKEN=$token"
+# Pont de commandes HITL : copier la meme valeur dans le .env de Node-RED (CONTROL_SERVICE_TOKEN).
+$lines = $lines -replace '^CONTROL_SERVICE_TOKEN=.*$', "CONTROL_SERVICE_TOKEN=$controlToken"
 $lines = $lines -replace '^JWT_SIGNING_KEY_BASE64=.*$', "JWT_SIGNING_KEY_BASE64=$signingKey"
 
 if ($CreateBootstrapAdmin -or $AdminName -or $AdminEmail -or $AdminPassword) {
@@ -77,6 +81,7 @@ try {
     $token = $null
     $signingKey = $null
     $internalToken = $null
+    $controlToken = $null
     $password = $null
     $AdminPassword = $null
     $bytes = $null
