@@ -32,8 +32,21 @@ logging:
 #   rate_per_reading: 0.3       # °C par lecture vers la consigne (simulation accélérée)
 #   humidity_per_degree: 1.5    # % d'humidité relative gagnés par °C refroidi
 #
-# Scénario de démonstration : la salle monte vers 27 °C (ou SIMULATION_SCENARIO=heatwave).
+# Profils déterministes accélérés pour la démonstration (SENSOR_TYPE=simulated uniquement).
+# `off` conserve la variation normale; `heatwave` reste l'ancien scénario compatible.
+# `humidity_drift` fait monter l'humidité au-delà du seuil DEV (60 %).
+# `rapid_change` fait monter la température plus vite que heatwave.
+# `recovery` démarre à 27 °C puis revient graduellement vers 21 °C.
+# L'intervalle entre les lectures reste sensor.interval_seconds (10 s par défaut).
 # simulation:
-#   scenario: off               # off | heatwave
+#   scenario: off               # off | heatwave | humidity_drift | rapid_change | recovery
+#   seed: 42                    # seed optionnel : même profil et bruit à chaque lancement
 #   heatwave_peak: 27.0
 #   heatwave_step: 0.2
+#   humidity_drift_peak: 68.0
+#   humidity_drift_step: 1.0
+#   rapid_change_peak: 27.0
+#   rapid_change_step: 0.8
+#   recovery_start_temperature: 27.0
+#   recovery_target_temperature: 21.0
+#   recovery_step: 0.4

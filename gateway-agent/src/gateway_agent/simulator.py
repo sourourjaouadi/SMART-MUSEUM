@@ -10,7 +10,7 @@ Rôle    : capteur simulé pour la 2e zone et pour les tests (tâche A8).
 from __future__ import annotations
 
 import random
-from typing import Dict, Optional, Protocol
+from typing import Dict, Mapping, Optional, Protocol
 
 
 class Environment(Protocol):
@@ -29,10 +29,24 @@ class SimulatedSensor:
         "pressure": (300.0, 1100.0),
     }
 
-    def __init__(self, seed: int | None = None, environment: Optional[Environment] = None) -> None:
+    def __init__(
+        self,
+        seed: int | None = None,
+        environment: Optional[Environment] = None,
+        initial_readings: Optional[Mapping[str, float]] = None,
+    ) -> None:
         self._rng = random.Random(seed)
         self._environment = environment
         self._state = {"temperature": 21.0, "humidity": 48.0, "pressure": 1013.0}
+        if initial_readings:
+            for prop, value in initial_readings.items():
+                if prop not in self._state:
+                    raise ValueError(f"propriété initiale inconnue : {prop}")
+                low, high = self.BOUNDS[prop]
+                number = float(value)
+                if not low <= number <= high:
+                    raise ValueError(f"valeur initiale hors plage pour {prop}")
+                self._state[prop] = number
         self._step = {"temperature": 0.15, "humidity": 0.6, "pressure": 0.4}
         self._centre = dict(self._state)
 
