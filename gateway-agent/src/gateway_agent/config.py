@@ -66,14 +66,22 @@ class ActuatorConfig:
 
 @dataclass(frozen=True)
 class SimulationConfig:
-    """Scénario de démonstration : off (défaut) ou heatwave (la salle monte vers heatwave_peak °C)."""
+    """Profils déterministes de démonstration (accélérés, sans prétention de modèle thermique)."""
 
     scenario: str = "off"
+    seed: Optional[int] = None
     heatwave_peak: float = 27.0
     heatwave_step: float = 0.2
+    humidity_drift_peak: float = 68.0
+    humidity_drift_step: float = 1.0
+    rapid_change_peak: float = 27.0
+    rapid_change_step: float = 0.8
+    recovery_start_temperature: float = 27.0
+    recovery_target_temperature: float = 21.0
+    recovery_step: float = 0.4
 
 
-SCENARIOS = ("off", "heatwave")
+SCENARIOS = ("off", "heatwave", "humidity_drift", "rapid_change", "recovery")
 
 
 @dataclass(frozen=True)
@@ -221,11 +229,40 @@ def _simulation(raw: Mapping[str, Any], env: Mapping[str, str], simulated_type: 
     scenario = str(env.get("SIMULATION_SCENARIO", sm.get("scenario", "off")))
     if scenario not in SCENARIOS:
         raise ConfigError(f"simulation.scenario invalide ({scenario!r}) : {', '.join(SCENARIOS)}.")
+    seed_raw = env.get("SIMULATION_SEED", sm.get("seed"))
+    if seed_raw is not None and (isinstance(seed_raw, bool) or not re.fullmatch(r"-?\d+", str(seed_raw).strip())):
+        raise ConfigError("simulation.seed doit être un entier (ou null pour un seed aléatoire).")
     simulation = SimulationConfig(
         scenario=scenario,
+        seed=int(seed_raw) if seed_raw is not None else None,
         heatwave_peak=_number("simulation.heatwave_peak", sm.get("heatwave_peak", 27.0), 18.0, 40.0),
         heatwave_step=_number("simulation.heatwave_step", sm.get("heatwave_step", 0.2), 0.01, 2.0),
+        humidity_drift_peak=_number(
+            "simulation.humidity_drift_peak", sm.get("humidity_drift_peak", 68.0), 40.0, 100.0
+        ),
+        humidity_drift_step=_number(
+            "simulation.humidity_drift_step", sm.get("humidity_drift_step", 1.0), 0.01, 2.0
+        ),
+        rapid_change_peak=_number(
+            "simulation.rapid_change_peak", sm.get("rapid_change_peak", 27.0), 18.0, 40.0
+        ),
+        rapid_change_step=_number(
+            "simulation.rapid_change_step", sm.get("rapid_change_step", 0.8), 0.01, 2.0
+        ),
+        recovery_start_temperature=_number(
+            "simulation.recovery_start_temperature", sm.get("recovery_start_temperature", 27.0), 18.0, 40.0
+        ),
+        recovery_target_temperature=_number(
+            "simulation.recovery_target_temperature", sm.get("recovery_target_temperature", 21.0), 10.0, 35.0
+        ),
+        recovery_step=_number("simulation.recovery_step", sm.get("recovery_step", 0.4), 0.01, 2.0),
     )
+    if simulation.recovery_start_temperature <= simulation.recovery_target_temperature:
+        raise ConfigError("simulation.recovery_start_temperature doit dépasser recovery_target_temperature.")
+    if simulation.humidity_drift_peak <= 48.0:
+        raise ConfigError("simulation.humidity_drift_peak doit dépasser la valeur initiale de 48 %.")
+    if simulation.rapid_change_peak <= 21.0:
+        raise ConfigError("simulation.rapid_change_peak doit dépasser la valeur initiale de 21 °C.")
     if scenario != "off" and not simulated_type:
         raise ConfigError("simulation.scenario est réservé à un capteur simulé.")
     if not ac:

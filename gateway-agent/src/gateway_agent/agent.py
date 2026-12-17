@@ -55,6 +55,12 @@ def run(cfg: Config, *, once: bool = False, no_mqtt: bool = False) -> int:
             scenario=cfg.simulation.scenario,
             heatwave_peak=cfg.simulation.heatwave_peak,
             heatwave_step=cfg.simulation.heatwave_step,
+            humidity_drift_peak=cfg.simulation.humidity_drift_peak,
+            humidity_drift_step=cfg.simulation.humidity_drift_step,
+            rapid_change_peak=cfg.simulation.rapid_change_peak,
+            rapid_change_step=cfg.simulation.rapid_change_step,
+            recovery_target_temperature=cfg.simulation.recovery_target_temperature,
+            recovery_step=cfg.simulation.recovery_step,
             rate_per_reading=cfg.actuator.rate_per_reading if cfg.actuator else 0.3,
             humidity_per_degree=cfg.actuator.humidity_per_degree if cfg.actuator else 1.5,
         )
