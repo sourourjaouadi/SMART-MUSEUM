@@ -36,6 +36,7 @@ mosquitto/certs/
 /OVERALL_*.md
 /README_FINAL.md
 /user_summary.md
+/DOCS/FINAL_MVP_EXECUTION_PLAN.md
 /P2.*.md
 deployment/*REPORT*.md
 deployment/*_AUDIT.md
