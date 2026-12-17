@@ -297,6 +297,9 @@ Production setup, public endpoints, AWS provisioning, WildFly edge/TLS configura
 | [Client PWA](DOCS/pwa-client.md) | Client UI and integration behavior. |
 | [Admin PWA](DOCS/ADMIN_PWA.md) | Admin UI, APIs, and mock/live behavior. |
 | [IoT audit](DOCS/P1_IOT_AUDIT.md) | Gateway, Node-RED, broker, test evidence, and hardware caveats. |
+| [IoT scenarios and end-to-end walkthrough](DOCS/evidence/iot-scenarios-and-e2e.md) | Simulator scenarios, telemetry tracing, sandbox inspection, alert/recovery flow, and safe CRUD scope. |
+| [IoT demo operator card](DOCS/evidence/iot-demo-operator-card.md) | Short presentation runbook and fallback steps. |
+| [IoT verification evidence](DOCS/evidence/iot-e2e-evidence.md) | Checks completed locally and end-to-end environment limits. |
 | [OpenAPI contract](contracts/openapi.yaml) | API request/response contract. |
 | [Local deployment](deployment/README.md) | Development environment and local deployment workflow. |
 | [Production operations](deployment/production/README.md) | AWS setup, release, TLS, recovery, and operations. |
