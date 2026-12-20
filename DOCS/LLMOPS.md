@@ -67,7 +67,7 @@ en mode `mock`.
   - Un nouvel avis remplace le précédent.
   - La raison est bornée à 500 caractères et n'est jamais journalisée.
 - **Depuis le HITL** : le rejet d'une proposition expliquée par l'agent enregistre automatiquement un
-  avis `down`, source `hitl`, sur le run d'explication (`explanationRunId`).
+  avis `down`, source `HITL_REJECTION`, sur le run d'explication (`explanationRunId`).
 - Les avis vivent dans `ai_feedback`, avec la même expiration que les runs.
 
 ## 4. Métriques (`GET /api/ai/ops/metrics`, ADMIN)
