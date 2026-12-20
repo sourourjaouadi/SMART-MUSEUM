@@ -128,6 +128,8 @@ stateDiagram-v2
   DONE --> [*]
 ```
 
+The complete state machine (including `BLOCKED` on revalidation), the MQTT `cmd`/`ack` contract, the configuration, and the security analysis are in [`DOCS/CLIMATE_AGENT_HITL.md`](DOCS/CLIMATE_AGENT_HITL.md).
+
 ### 3. Conservation assistant, MCP, and RAG
 
 The Client PWA sends chat requests to the API with the user's JWT. The assistant can retrieve relevant excerpts from the team's approved conservation guides and, when configured, call authenticated MCP tools for permitted museum data. Tools include zone/measurement lookup, approved guidance search, active alerts, thresholds, proposal lookup, and climate-action proposal requests. Each call is bounded and authorized server-side; tool activity is audited.
@@ -136,7 +138,7 @@ The RAG corpus currently consists of three team-authored Markdown guides coverin
 
 ### 4. LLMOps and quality feedback
 
-The API supports versioned assistant prompts, per-run records, aggregated operational metrics, estimated token costs when configured, user feedback, and an evaluation harness. The regular evaluation path runs deterministically without a paid model; a live-provider evaluation is a separate manual workflow and requires its protected provider secret. The admin workspace exposes aggregate AI Ops and feedback views.
+The API supports versioned assistant prompts, per-run records, aggregated operational metrics, estimated token costs when configured, user feedback, and an evaluation harness. The regular evaluation path runs deterministically without a paid model; a live-provider evaluation is a separate manual workflow and requires its protected provider secret. The admin workspace exposes aggregate AI Ops and feedback views. Details, including how to run and read an evaluation, are in [`DOCS/LLMOPS.md`](DOCS/LLMOPS.md).
 
 ## Components and ownership
 
@@ -293,6 +295,8 @@ Production setup, public endpoints, AWS provisioning, WildFly edge/TLS configura
 |---|---|
 | [Architecture and project context](DOCS/PROJECT_ARCHITECTURE_AND_CONTEXT.md) | System structure, boundaries, roles, and subsystem context. |
 | [AI, MCP, and RAG](DOCS/AI_MCP.md) | Assistant operation, tools, provider setup, guide retrieval, and limitations. |
+| [Climate monitoring and HITL control](DOCS/CLIMATE_AGENT_HITL.md) | Alert rules, proposal state machine, policy bounds, MQTT command contract, kill switch, and security analysis. |
+| [LLMOps](DOCS/LLMOPS.md) | Prompt registry, run tracing and privacy, metrics, feedback, evaluation dataset, CI gate, and live evaluation. |
 | [RAG validation report](DOCS/RAG_TEST_REPORT.md) | Retrieval validation evidence. |
 | [Client PWA](DOCS/pwa-client.md) | Client UI and integration behavior. |
 | [Admin PWA](DOCS/ADMIN_PWA.md) | Admin UI, APIs, and mock/live behavior. |

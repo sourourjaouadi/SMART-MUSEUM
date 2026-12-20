@@ -110,6 +110,22 @@ class AiHitlAssistantTest {
     }
 
     @Test
+    void aSituationQuestionReportsAlertsAndPendingProposalsWithoutActing() {
+        for (String message : List.of("Que se passe-t-il en salle-02 ?", "What's happening in salle-02?",
+                "Quelle est la situation de la salle-02 ?")) {
+            AiChatResponse r = ask(CLIENT_SALLE_02, message);
+            assertStructured(r);
+            assertTrue(r.toolsUsed.contains("getActiveAlerts"), message + " -> " + r.toolsUsed);
+            assertTrue(r.toolsUsed.contains("getActionProposals"), message + " -> " + r.toolsUsed);
+            assertFalse(r.toolsUsed.contains("requestClimateAction"), message);
+            assertTrue(r.answer.contains("Alerte CRITICAL (OPEN)"), r.answer);
+            assertTrue(r.answer.contains("en attente de validation humaine, rien n'est exécuté"), r.answer);
+        }
+        assertTrue(services.agentRequests.isEmpty());
+        assertNothingDecided();
+    }
+
+    @Test
     void theAssistantNeverClaimsExecutionUnlessTheProposalIsDone() {
         AiChatResponse pending = ask(McpFixtures.ADMIN, "La proposition de la salle-02 a-t-elle été exécutée ?");
         assertTrue(pending.toolsUsed.contains("getActionProposals"));

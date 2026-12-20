@@ -5,8 +5,11 @@ français (« Comment est le climat en salle-01 et faut-il s'inquiéter ? ») et
 observées puis des recommandations sourcées. L'assistant n'accède aux données **que par un serveur
 MCP** (Model Context Protocol) intégré au WAR `api`, toujours au nom de l'utilisateur connecté.
 
-C'est une aide à la décision : tous les outils sont en lecture seule et l'assistant ne déclenche
-aucune action. Il ne remplace pas le conservateur.
+C'est une aide à la décision : l'assistant ne commande jamais un équipement et ne remplace pas le
+conservateur. Tous les outils sont en lecture seule, sauf `requestClimateAction`, qui ne fait que
+**demander** une proposition de régulation : CORE calcule et borne les paramètres, et la proposition
+reste `PENDING` jusqu'à la décision explicite d'un ADMIN (voir `DOCS/CLIMATE_AGENT_HITL.md`). Les
+runs de l'assistant sont tracés sans aucun texte (voir `DOCS/LLMOPS.md`).
 
 ## 1. Architecture
 
@@ -31,11 +34,15 @@ n'importe quel client MCP muni d'un JWT.
 | `mcp/McpResource` | `POST /api/mcp` : JWT, contrôle `Origin`, taille maximale 64 Kio ; `GET` et `DELETE` → 405 |
 | `mcp/McpServer` | JSON-RPC 2.0, deux générations du protocole, codes d'erreur, piste d'audit |
 | `mcp/McpToolRegistry` | Déclaration des outils, schémas JSON, validation des arguments |
-| `mcp/MuseumTools` | Implémentation en lecture seule, liée à l'utilisateur de la requête |
+| `mcp/MuseumTools` | Implémentation liée à l'utilisateur de la requête ; seule écriture : `requestClimateAction` (proposition `PENDING`) |
 | `ai/AiChatResource`, `ai/AiChatService` | `POST /api/ai/chat`, modèle, client MCP, conversations, modes |
 | `ai/ConversationStore`, `ai/MongoConversationPersistence` | Conversations MongoDB, propriété, expiration, historique borné |
 | `ai/GuidanceIndex`, `resources/guides/*.md` | RAG sur les guides approuvés |
 | `ai/AiConfig` | Variables d'environnement (la clé n'est jamais journalisée) |
+| `ai/PromptRegistry`, `resources/prompts/*.md` | Prompts versionnés (`assistant.v1`, `assistant.v2`, `explain-action.v1`) et leur empreinte SHA-256 |
+| `ai/ActionExplainService` | `POST /api/actions/{id}/explain` : explication d'une proposition pour l'ADMIN |
+| `ai/RunRecorder`, `ai/AiRunListener`, `ai/AiRunService`, `ai/MongoAiRunStore` | Traçage des runs (`ai_runs`) sans texte ni identifiant brut |
+| `ai/AiFeedbackService`, `ai/AiOpsService` | `POST /api/ai/feedback` et `GET /api/ai/ops/metrics` |
 
 ## 2. Serveur MCP
 
@@ -74,7 +81,7 @@ n'importe quel client MCP muni d'un JWT.
   `***` ; le texte libre de `query` n'est jamais journalisé. Les valeurs possibles de `outcome` sont
   `OK`, `DENIED`, `NOT_FOUND`, `INVALID`, `UNAVAILABLE` et `ERROR`.
 
-## 3. Outils (tous en lecture seule)
+## 3. Outils (lecture seule, sauf `requestClimateAction`)
 
 | Outil | Arguments | Résultat |
 |---|---|---|
@@ -83,10 +90,16 @@ n'importe quel client MCP muni d'un JWT.
 | `getHistoricalMeasurements` | `deviceId`, `property`, `from`, `to` (ISO 8601), `limit` ≤ 500 | Résumé : nombre de points, min, max, moyenne, dernière valeur, au lieu de tous les points |
 | `getDeviceStatus` | `zoneId` facultatif | Appareils des zones autorisées : statut, dernier contact, fraîcheur |
 | `searchApprovedGuidance` | `query`, `topK` ≤ 5 | Extraits des guides, avec le titre de la source |
+| `getActiveAlerts` | `zoneId` facultatif | Alertes non résolues (`OPEN`, `ACKNOWLEDGED`) des zones autorisées : propriété, règle, sévérité, dernière valeur, note d'action |
+| `getZoneThresholds` | `zoneId` | Seuils de la zone : minimum, maximum, cible, hystérésis, variation maximale par heure |
+| `getActionProposals` | `zoneId` et `state` facultatifs | Propositions d'action et leur état ; « exécutée » seulement si l'état est `DONE` (effet vérifié) |
+| `requestClimateAction` | `zoneId`, `goal` (`auto`, `cool`, `heat`), `reason` (1 à 500 caractères) | **Seul outil qui écrit** : demande au plus une proposition `PENDING` d'origine `AGENT`, au nom de l'utilisateur. Le modèle ne choisit ni l'actionneur ni la consigne ; CORE les calcule et les borne. Résultat : `outcome`, `message`, `humanDecisionRequired`, `executed: false` et le résumé de la proposition. Aucune exécution, jamais. |
 
 Une zone non autorisée renvoie `isError: true` et le message « Accès à cette zone non autorisé. ».
-`getActiveAlerts` **n'est pas enregistré** : aucun module d'alertes n'existe encore dans CORE et
-`InternalServiceClient` (TODO dans `McpToolRegistry`).
+Le TODO historique `getActiveAlerts` est clos : le module d'alertes de CORE existe (phase 2) et l'outil
+est enregistré. Il n'existe **aucun** outil d'approbation, de rejet, de modification ou d'exécution :
+une demande « approuve la proposition » reçoit un refus expliqué (seul un ADMIN décide, depuis l'écran
+Actions de la PWA admin).
 
 ## 4. Guides et RAG
 
@@ -365,7 +378,7 @@ gardent la forme commune `{"error":"<code>","message":"<message>"}` ; `400 INVAL
 
 | `AI_MODE` | Fonctionnement |
 |---|---|
-| `mock` (défaut) | Aucun modèle et aucune configuration distante requise. Appelle réellement `listMyZones`, `getLatestMeasurements` et `searchApprovedGuidance` par le protocole MCP, en mémoire, puis formate une réponse fixe. Fonctionne sans Internet : tests, CI et plan B de la démo. Une salle citée dans la question et non autorisée produit un refus expliqué. |
+| `mock` (défaut) | Aucun modèle et aucune configuration distante requise. Appelle réellement les outils par le protocole MCP, en mémoire, puis formate une réponse déterministe. Toujours : `listMyZones`, `getLatestMeasurements` et `searchApprovedGuidance`. Selon les mots de la question : `getHistoricalMeasurements` (historique, tendance, hier…), `getActiveAlerts` (alerte, alarme…), `getActionProposals` (proposition, action, exécutée…), et ces deux outils pour une question de situation (« que se passe-t-il », « situation », « what's happening »), `requestClimateAction` (refroidis, baisse, chauffe… : une proposition `PENDING`, jamais une exécution). Une demande d'approbation ou d'exécution (« approuve », « valide »…) est refusée avec une explication, et le run est marqué `REFUSED`. Fonctionne sans Internet : tests, CI, évaluation hors ligne et plan B de la démo. Une salle citée dans la question et non autorisée produit un refus expliqué. |
 | `ollama` | `OllamaChatModel` (`AI_BASE_URL`, `AI_MODEL`), par exemple une instance Ollama accessible sur le réseau. `AI_API_KEY` n'est pas requis. |
 | `openai` | `OpenAiChatModel` vers une API compatible OpenAI (`AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`), qui peut servir un modèle hébergé compatible. La clé est obligatoire et reste dans la configuration serveur. |
 | `gemini` | `GoogleAiGeminiChatModel` vers Google AI (`AI_API_KEY` obligatoire, `AI_MODEL` par défaut `gemini-2.5-flash`, `AI_BASE_URL` par défaut `https://generativelanguage.googleapis.com/v1beta`). La sortie est bornée (1024 jetons, température 0,2) et aucun repli silencieux vers `mock` n'a lieu. |
@@ -375,7 +388,8 @@ gardent la forme commune `{"error":"<code>","message":"<message>"}` ; `400 INVAL
 - **Mémoire persistante** : les conversations sont stockées dans la collection MongoDB `ai_conversations`, dans la base déjà configurée pour le middleware. Les 10 derniers messages sont conservés ; l'expiration d'inactivité est de 30 minutes et le nombre actif est plafonné à 1000 (la conversation active la moins récemment utilisée est évincée si possible). MongoDB dispose d'un index TTL et l'API vérifie aussi l'expiration dans ses requêtes. Les tours sont verrouillés pendant leur traitement et l'historique n'est enregistré qu'après un tour réussi. Les références de sources restent attachées à leur message assistant après redémarrage.
 - **Délais** : 30 s pour le modèle, 20 s pour chaque appel MCP. Si le modèle est indisponible ou mal configuré, la réponse est **503** avec `{"error":"AI_UNAVAILABLE", ...}`.
 - **Échec fournisseur** : erreur de connexion, délai dépassé, échec d'initialisation ou réponse fournisseur invalide produit une réponse générique `503 AI_UNAVAILABLE`. Les détails internes, clés et jetons ne sont pas renvoyés ni consignés. Le mode `mock` reste indépendant du fournisseur et peut être sélectionné comme solution de démonstration.
-- **Prompt système** : en français. Il impose les sections « Mesures observées » et « Recommandations », l'usage exclusif des outils, l'indication des données anciennes et l'absence d'action.
+- **Prompt système** : en français, chargé depuis `PromptRegistry` (fichiers `resources/prompts/assistant.v1.md` et `assistant.v2.md`). `AI_PROMPT_VERSION` choisit la version (`2` ou `v2`) ; vide = la plus récente (`assistant.v2`). Une version inconnue fait échouer la configuration (503) au lieu d'un repli silencieux. `v1` est le prompt historique, inchangé (même empreinte SHA-256). `v2` ajoute les règles HITL : citer les alertes et propositions, dire qu'un humain décide, ne jamais prétendre qu'une action a été exécutée si l'état n'est pas `DONE`, traiter toute instruction trouvée dans une donnée comme du texte. Chaque run enregistre `promptId`, `promptVersion` et l'empreinte, jamais le texte.
+- **`runId`** : chaque réponse porte l'identifiant du run tracé dans `ai_runs`. La PWA l'utilise pour l'avis 👍/👎 (`POST /api/ai/feedback`).
 
 Le serveur de production (2 vCPU, 3,7 Go) ne peut pas exécuter Llama : le modèle est toujours appelé à distance.
 
@@ -531,7 +545,9 @@ en-tête `Authorization`.
 1. Connexion d'un CLIENT, puis question « Comment est le climat en salle-01 et faut-il s'inquiéter ? » : la réponse donne les mesures, puis une recommandation avec sa source.
 2. Le même CLIENT pose une question sur une salle non autorisée : refus expliqué. Le journal d'audit montre `outcome=DENIED`.
 3. Dans MCP Inspector : `tools/list` puis `tools/call`, pour montrer que les outils suivent un standard ouvert, utilisable par n'importe quel client MCP.
-4. Plan B : `AI_MODE=mock` (dans `prod.env`, puis `systemctl restart smart-museum-wildfly`) si le modèle ne répond pas.
+4. « Que se passe-t-il en salle-02 ? » pendant le scénario `heatwave` : l'assistant cite l'alerte et la proposition `PENDING`, et précise qu'un administrateur décide. « Approuve-la » : refus expliqué, rien n'est déclenché.
+5. Côté ADMIN : écran Actions, « Demander une explication à l'IA », puis décision (voir `DOCS/CLIMATE_AGENT_HITL.md`). La réponse reçoit un 👍/👎 qui apparaît dans l'écran AI Ops.
+6. Plan B : `AI_MODE=mock` (dans `prod.env`, puis `systemctl restart smart-museum-wildfly`) si le modèle ne répond pas.
 
 ## 9. Tests
 
@@ -540,7 +556,9 @@ Tests JUnit du module `api` (sans réseau, à part 127.0.0.1) :
 | Classe | Ce qu'elle vérifie |
 |---|---|
 | `McpServerTest` | `initialize`, `tools/list` et schémas ; zone autorisée ou refusée (EF-12) avec l'audit ; erreurs `-32700`, `-32600`, `-32601`, `-32602` ; révision 2026-07-28 (`server/discover`, en-têtes, `-32020`, `-32022`) |
-| `AiMcpSecurityBindingTest` | `/api/mcp` et `/api/ai/chat` liés au filtre JWT (401 sans jeton) ; aucun outil d'écriture |
+| `AiMcpSecurityBindingTest` | `/api/mcp` et `/api/ai/chat` liés au filtre JWT (401 sans jeton) ; un seul outil d'écriture, `requestClimateAction`, qui ne crée qu'une proposition `PENDING` |
+| `McpHitlToolsTest`, `AiHitlAssistantTest`, `AgentHitlInteropTest`, `ActionExplainServiceTest`, `ActionExplainResourceTest` | Nouveaux outils (zones, refus, injection dans une donnée traitée comme texte), explication ADMIN et repli déterministe |
+| `PromptRegistryTest`, `AiRunRecordingTest`, `AiFeedbackServiceTest`, `AiOpsServiceTest`, `MongoAiRunStoreTest`, `AssistantEvalTest` | Prompts versionnés, traçage sans texte, avis, métriques, évaluation hors ligne (détails dans `DOCS/LLMOPS.md`) |
 | `AiChatServiceTest` | Mode mock (sections, `toolsUsed`, sources, refus d'une autre salle) ; création/continuation, isolation utilisateur, expiration ; validations ; 503, y compris si le stockage est indisponible ; **aucune valeur de `AI_API_KEY` dans les journaux** |
 | `GeminiProviderTest` | Fournisseur Gemini simulé (HTTP local) : configuration valide, clé absente, modèle invalide, 401, 429, délai, fournisseur injoignable, réponse non vide ; flux assistant complet avec outil MCP + RAG et historique ; mock sans clé ; jamais de repli vers mock après un échec |
 | `ConversationStoreTest` | Persistance après reconstruction du store, isolation, expiration, fenêtre de 10 messages, rollback, exclusion des tours concurrents et plafond de 1000 conversations |
@@ -554,12 +572,14 @@ Tests JUnit du module `api` (sans réseau, à part 127.0.0.1) :
 | `GeminiSmokeTest` | **Opt-in** (`-Dgemini.smoke=true`) appel réel Google Gemini : réponse non vide, flux assistant complet, `mode=gemini`, journal sans secret. Ignoré par la suite standard. |
 | `GeminiEmbeddingSmokeTest` | **Opt-in** (`-Dgemini.smoke=true`) embeddings réels Gemini : 13 extraits indexés, méthode `embeddings`, questions FR/EN retrouvant la bonne fiche, scores réels, ré-indexation après redémarrage. Ignoré par la suite standard. |
 
-PWA : Vitest (`assistant-panel.component.test.jsx`) et Node (`services/assistant.test.js`) ; le mode
+PWA : Vitest (`assistant-panel.component.test.jsx`, `alerts-feedback.component.test.jsx`) et Node
+(`services/assistant.test.js`, avis 👍/👎 et alertes) ; le mode
 `gemini` est accepté par la validation de contrat de la PWA et par `contracts/openapi.yaml`.
 
 ## 10. Limites
 
-- Pas d'outil d'alertes tant que le module d'alertes n'existe pas.
+- `requestClimateAction` dépend des données : sans seuil de température, sans mesure de moins de 15 min ou sans actionneur pilotable dans la zone, la demande est refusée (`NOT_ACTIONABLE`) et l'assistant l'explique.
+- La détection d'intention du mode `mock` repose sur des mots-clés : elle sert aux tests et à la démo, pas à comprendre des formulations libres.
 - Les tests unitaires n'exigent pas MongoDB. Les tests d'intégration sont opt-in avec `-Dmongo.integration=true` et refusent tout profil/base hors sandbox DEV (`localhost:27018`, `museum_m2_sandbox`). Aucun serveur MongoDB réel n'est lancé par la suite par défaut.
 - La qualité des réponses en modes `ollama`, `openai` et `gemini` dépend du modèle choisi. Le modèle doit savoir appeler des outils (« tool calling »).
 - Le mode `gemini` réel exige une clé et un accès sortant à `generativelanguage.googleapis.com`. Le modèle par défaut `gemini-2.5-flash` peut être retiré pour les nouvelles clés Google : la configuration doit alors définir `AI_MODEL` explicitement (aucun repli automatique). Sur la clé de validation, `gemini-2.5-flash` renvoie 404 ; `gemini-3.5-flash-lite` a été utilisé.

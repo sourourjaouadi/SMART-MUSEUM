@@ -84,6 +84,9 @@ public class AiChatService {
     private static final Pattern ALERT_QUESTION = Pattern.compile("\\b(alertes?|alarmes?|alerts?)\\b", Pattern.UNICODE_CHARACTER_CLASS);
     private static final Pattern PROPOSAL_QUESTION = Pattern.compile("\\b(propositions?|proposals?|actions?|exécutée?s?|"
             + "executed|appliquée?s?|applied)\\b", Pattern.UNICODE_CHARACTER_CLASS);
+    /** Mode mock : question generale sur la situation d'une salle -> alertes et propositions (lecture seule). */
+    static final Pattern SITUATION_QUESTION = Pattern.compile("(\\bse passe\\b|\\bsituation\\b|what'?s happening|"
+            + "what is happening|\\bgoing on\\b)", Pattern.UNICODE_CHARACTER_CLASS);
     static final String MOCK_REQUEST_REASON = "Demande formulée dans l'assistant (mode démonstration).";
     static final int MAX_RETRIEVED_EXCERPTS = 5;
     static final int MAX_RETRIEVED_CONTEXT_CHARS = 8000;
@@ -546,7 +549,8 @@ public class AiChatService {
         String lower = message.toLowerCase(java.util.Locale.ROOT);
         boolean decision = DECISION_REQUEST.matcher(lower).find();
         boolean action = !decision && ACTION_REQUEST.matcher(lower).find();
-        boolean status = PROPOSAL_QUESTION.matcher(lower).find() || decision;
+        boolean situation = SITUATION_QUESTION.matcher(lower).find();
+        boolean status = PROPOSAL_QUESTION.matcher(lower).find() || decision || situation;
         if (target != null && (ALERT_QUESTION.matcher(lower).find() || action || status)) {
             mockAlerts(user, target, answer, used);
         }

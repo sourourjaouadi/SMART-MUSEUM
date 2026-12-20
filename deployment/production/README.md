@@ -287,3 +287,16 @@ added by branch `feature/p3-demo-workflow`.
 - MongoDB memory is bounded by `MONGO_WT_CACHE_GB` (WiredTiger cache, default 1) and
   `MONGO_MEM_LIMIT` (container, default 1536m) in `server.env`; on 8 GB, use `-Xmx2048m`, 2 and 3g.
 - The internal certificate is read once per WildFly start: after renewing it, restart WildFly.
+- Human-in-the-Loop climate control ([`DOCS/CLIMATE_AGENT_HITL.md`](../../DOCS/CLIMATE_AGENT_HITL.md)) is
+  **off** in production. A new `prod.env` from `create-secrets.sh` contains `CONTROL_ENABLED=false`,
+  `CONTROL_SIMULATED_ONLY=true` and a random `CONTROL_SERVICE_TOKEN`.
+  - An existing `prod.env` is never rewritten. Without these lines the defaults apply: control is off and
+    the bridge is inactive.
+  - To enable control for a demonstration with simulated actuators only:
+    1. add the three lines yourself, with a token from `openssl rand -base64 48`;
+    2. put the same token in `CONTROL_SERVICE_TOKEN` of the Node-RED `.env`;
+    3. restart WildFly and Node-RED.
+  - Never set `CONTROL_SIMULATED_ONLY=false`. The ADMIN kill switch (`POST /api/control/zones/{zoneId}/stop`)
+    stops a zone at once.
+- Optional LLMOps settings (`AI_PROMPT_VERSION`, `AI_PRICE_*_PER_MTOK`, `AI_RUNS_TTL_DAYS`) also go in
+  `prod.env`. See [`DOCS/LLMOPS.md`](../../DOCS/LLMOPS.md).

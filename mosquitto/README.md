@@ -4,8 +4,8 @@
 |---|---|
 | `config/mosquitto.conf` | Broker de **développement** : port 1883 sans mot de passe, publié seulement sur `127.0.0.1` par `docker-compose.yml` (racine). |
 | `config/mosquitto.prod.conf` | Broker de **production** : port public **8883 en TLS** avec comptes, port 1883 interne au réseau Docker pour Node-RED. |
-| `config/acl.devices` | ACL du port 8883 : chaque appareil publie uniquement sous son propre `deviceId`. |
-| `config/acl.internal` | ACL du port 1883 interne : Node-RED lit seulement les topics du musée. |
+| `config/acl.devices` | ACL du port 8883 : chaque appareil publie uniquement sous son propre `deviceId` et ne lit que son propre topic `cmd`. |
+| `config/acl.internal` | ACL du port 1883 interne : Node-RED lit les topics du musée et publie seulement les commandes `cmd` approuvées. |
 | `docker-compose.prod.yml` | Mosquitto + Node-RED sur la VM cloud ; seul le port 8883 est public. |
 | `scripts/generate-certs.sh` | Crée la CA du broker et le certificat serveur TLS. |
 | `scripts/add-device-user.sh` | Crée, modifie ou supprime le compte MQTT d'un appareil. |
@@ -19,6 +19,11 @@ Ignorés par Git, jamais commités : `config/passwd` (empreintes des mots de pas
 | `museum/v1/{zoneId}/{deviceId}/telemetry` | 1 | non | passerelle | une mesure (JSON du contrat d'ingestion) |
 | `museum/v1/{zoneId}/{deviceId}/status` | 1 | oui | passerelle, LWT par le broker | `online` / `offline` |
 | `museum/v1/{zoneId}/{deviceId}/td` | 1 | oui | passerelle | annonce `{deviceId, zoneId, gatewayId, type, td}` |
+| `museum/v1/{zoneId}/{deviceId}/cmd` | 1 | non | pont Node-RED (HITL) | commande approuvée `{commandId, action, input, issuedAt, expiresAt}` |
+| `museum/v1/{zoneId}/{deviceId}/ack` | 1 | non | actionneur | acquittement `{commandId, deviceId, status: ACCEPTED/REJECTED/DONE, appliedAt, reason?, state}` |
+
+Les topics `cmd` et `ack` servent au contrôle Human-in-the-Loop : une commande n'est publiée qu'après
+l'approbation d'un ADMIN, et seulement vers un actionneur simulé `sim-*`. Voir `DOCS/CLIMATE_AGENT_HITL.md`.
 
 Identifiants : 1 à 64 caractères parmi lettres, chiffres, `.`, `_`, `-` (même règle que le middleware).
 Un appareil simulé utilise `sim-…` ou `gw-sim…`.
@@ -77,7 +82,7 @@ Tout se fait sur la VM depuis la racine du dépôt ; `<broker>` est le nom DNS p
 |---|---|
 | TLS sur 8883 (P1.4.6) | `listener 8883` avec `certfile`/`keyfile`, TLS 1.2 minimum |
 | Authentification (P1.4.3) | `allow_anonymous false`, `password_file` (empreintes uniquement) |
-| ACL (P1.4.4) | `pattern write museum/v1/+/%u/...` : un appareil n'écrit que sous son `deviceId`, ne lit rien |
+| ACL (P1.4.4) | `pattern write museum/v1/+/%u/...` : un appareil n'écrit que sous son `deviceId` ; il ne lit que `museum/v1/+/%u/cmd`, ses propres commandes |
 | Administration non exposée (P1.4.7) | aucun port d'administration ; 1883 interne au réseau Docker ; éditeur Node-RED sur 127.0.0.1 |
 | Zone d'un appareil | le middleware refuse (403) un appareil annoncé ou publiant dans une autre zone que la sienne |
 

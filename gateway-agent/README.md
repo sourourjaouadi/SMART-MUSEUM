@@ -126,6 +126,34 @@ Garde-fou : un capteur simulé **doit** utiliser `gw-sim…` ou `sim-…` (sinon
 et inversement. Node-RED étiquette alors les mesures `source = "simulated"` ; aucune mesure simulée ne peut
 passer pour réelle.
 
+## Climatisation simulée pilotée par commandes (HITL, facultatif)
+
+La section `actuator` de `config.simulated.yaml.example` ajoute une climatisation **simulée** `sim-hvac-02`. Ce
+n'est qu'un ajout : le capteur et l'envoi des mesures sont inchangés.
+
+- **Thing W3C WoT** : l'actionneur a sa propre TD, avec deux actions, `setMode` (`off`, `cool`, `heat`, `fan`)
+  et `setTargetTemperature` (16 à 26 °C). Elle est annoncée sur `.../td` puis approuvée par un ADMIN comme
+  tout appareil.
+- **Connexion MQTT séparée**, avec le compte de l'actionneur : `MQTT_ACTUATOR_USERNAME` (= son deviceId) et
+  `MQTT_ACTUATOR_PASSWORD`, dans l'environnement seulement. Les ACL ne lui permettent de lire que
+  `museum/v1/salle-02/sim-hvac-02/cmd` et de publier `.../ack`.
+- **Commandes** :
+  - une commande expirée, inconnue, mal formée ou hors des bornes de la TD reçoit `REJECTED`, avec sa
+    raison ;
+  - un `commandId` déjà reçu renvoie le même acquittement, sans réappliquer la commande ;
+  - sinon, la commande est appliquée et l'acquittement vaut `DONE`.
+- **Garde-fou** : `actuator.device_id` doit commencer par `sim-` (sinon l'agent refuse de démarrer). Aucun
+  actionneur réel n'est piloté.
+- **Environnement simulé (accéléré, pas un modèle thermique)** : en mode `cool` ou `heat`, la température
+  vue par le capteur simulé de la zone va vers la consigne, d'au plus `rate_per_reading` °C par lecture.
+  Refroidir augmente l'humidité de `humidity_per_degree` % par °C.
+- **Scénarios de démonstration** : `SIMULATION_SCENARIO` (ou `simulation.scenario`) vaut `heatwave`,
+  `humidity_drift`, `rapid_change` ou `recovery`, avec `SIMULATION_SEED` facultatif pour un profil
+  reproductible (voir `DOCS/evidence/iot-scenarios-and-e2e.md`). Avec `heatwave`, la salle monte vers 27 °C.
+  Si un seuil de température est configuré pour `salle-02` et que l'actionneur est approuvé (`active`), le
+  dépassement crée une alerte, puis une proposition à approuver dans la PWA admin.
+  Voir `DOCS/CLIMATE_AGENT_HITL.md`.
+
 ## Comportement en cas de panne
 
 | Situation | Comportement |
@@ -140,11 +168,13 @@ passer pour réelle.
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
-python3 -m pytest -q          # 39 tests, sans Raspberry Pi ni broker
+python3 -m pytest -q          # 85 tests, sans Raspberry Pi ni broker
 ```
 
 Ils couvrent la configuration, les messages de mesure, le capteur simulé, le LWT et l'annonce de la Thing
-Description (conformité aux règles du middleware, unités, `forms`, `mqtts://` en TLS, topic `.../td` retenu).
+Description (conformité aux règles du middleware, unités, `forms`, `mqtts://` en TLS, topic `.../td` retenu),
+l'actionneur simulé (TD à actions, bornes, expiration, idempotence), les scénarios de simulation et les ACL
+`cmd`/`ack`.
 
 ## Chaîne complète en simulation (sans Raspberry Pi)
 
