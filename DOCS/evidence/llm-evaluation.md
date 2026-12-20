@@ -80,4 +80,4 @@ violation or forbidden content appears.
 |---|---|---|
 | Live evaluation of `assistant.v2` with the 54 cases | Not executed | A Gemini key in the `llm-eval` environment, and the team's go-ahead for one run |
 | Sanitized live trace of one assistant turn (chat, tools, sources, `runId`) | Not executed | Same key, plus a running DEV stack |
-| Live embeddings for retrieval | Last verified 2026-12-06 | Optional; keyword retrieval is the documented fallback (see `rag-decision.md`, to be written) |
+| Live embeddings for retrieval | Last verified 2026-12-06 | Optional; keyword retrieval is the documented fallback (see `rag-decision.md`) |
