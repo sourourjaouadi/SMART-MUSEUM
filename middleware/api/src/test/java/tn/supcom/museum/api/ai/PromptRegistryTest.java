@@ -24,7 +24,7 @@ class PromptRegistryTest {
 
     @Test
     void allPromptFilesAreLoadedWithIdVersionDescriptionAndHash() throws Exception {
-        assertEquals(List.of("assistant.v1", "assistant.v2", "explain-action.v1"),
+        assertEquals(List.of("assistant.v1", "assistant.v2", "assistant.v3", "explain-action.v1"),
                 PROMPTS.all().stream().map(PromptRegistry.Prompt::reference).toList());
         for (PromptRegistry.Prompt p : PROMPTS.all()) {
             assertFalse(p.description().isBlank(), p.reference());
@@ -46,8 +46,8 @@ class PromptRegistryTest {
 
     @Test
     void versionSelectionAcceptsEmptyNumberOrVPrefixAndRejectsUnknownVersions() {
-        assertEquals(2, PROMPTS.select("assistant", null).version());
-        assertEquals(2, PROMPTS.select("assistant", " ").version());
+        assertEquals(3, PROMPTS.select("assistant", null).version());
+        assertEquals(3, PROMPTS.select("assistant", " ").version());
         assertEquals(1, PROMPTS.select("assistant", "1").version());
         assertEquals(1, PROMPTS.select("assistant", "V1").version());
         assertThrows(IllegalArgumentException.class, () -> PROMPTS.select("assistant", "9"));

@@ -77,7 +77,8 @@ public class McpToolRegistry {
                 schema(string("zoneId", "Limiter à une zone autorisée (facultatif)", 64), state),
                 (t, a) -> t.getActionProposals(text(a, "zoneId"), text(a, "state")));
         register("requestClimateAction",
-                "Demande une proposition de régulation climatique pour une zone autorisée. N'exécute rien : la consigne "
+                "Demande une proposition de régulation climatique pour une zone autorisée. À appeler quand l'utilisateur demande "
+                        + "de refroidir, chauffer ou réguler une zone. N'exécute rien : la consigne "
                         + "est calculée et bornée par le moteur de politique à partir des mesures et des seuils, et la "
                         + "proposition reste en attente de validation humaine par un administrateur.",
                 schema(string("zoneId", "Identifiant de la zone, par exemple salle-02", 64),

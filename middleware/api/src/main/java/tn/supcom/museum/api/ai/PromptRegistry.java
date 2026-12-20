@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
 public final class PromptRegistry {
     public static final String ASSISTANT = "assistant";
     public static final String EXPLAIN_ACTION = "explain-action";
-    static final List<String> FILES = List.of("prompts/assistant.v1.md", "prompts/assistant.v2.md",
+    static final List<String> FILES = List.of("prompts/assistant.v1.md", "prompts/assistant.v2.md", "prompts/assistant.v3.md",
             "prompts/explain-action.v1.md");
     private static final Pattern ID = Pattern.compile("[a-z][a-z0-9-]{0,40}");
     private static final Pattern VERSION = Pattern.compile("v?([1-9][0-9]{0,3})");

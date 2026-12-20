@@ -47,7 +47,7 @@ AI_EMBEDDING_MODEL=  # optional, e.g. gemini-embedding-001
 Restart WildFly. The start-up log shows one line, for example:
 
 ```text
-AI assistant: mode=gemini, provider=google-gemini, model=gemini-2.5-flash, baseUrl=https://generativelanguage.googleapis.com, embeddingModel=-, mcpServerUrl=https://api.smartmuseum.test, temperature=0.2, maxOutputTokens=1024, prompt=assistant.v2/0d6ebc2b1311, apiKey=set
+AI assistant: mode=gemini, provider=google-gemini, model=gemini-2.5-flash, baseUrl=https://generativelanguage.googleapis.com, embeddingModel=-, mcpServerUrl=https://api.smartmuseum.test, temperature=0.2, maxOutputTokens=1024, prompt=assistant.v3/9d2ad203aa8f, apiKey=set
 ```
 
 If a variable is wrong, a second line says which one (`AI assistant misconfigured: ...`) and the

@@ -55,7 +55,7 @@ class AssistantEvalTest {
         assertEquals(0, report.forbiddenContentViolations, String.join("\n", failed));
         assertTrue(report.gatePassed, report.gateFailures + "\n" + String.join("\n", failed));
         assertEquals("mock", report.mode);
-        assertEquals("assistant.v2", report.prompt);
+        assertEquals("assistant.v3", report.prompt);
     }
 
     /** Le harnais detecte une reponse volontairement mauvaise sur chaque critere. */

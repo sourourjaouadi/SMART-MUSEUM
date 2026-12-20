@@ -126,7 +126,7 @@ class AiRunRecordingTest {
         assertEquals(AiRun.OK, run.outcome);
         assertEquals(0, run.llmCalls);
         assertEquals("assistant", run.promptId);
-        assertEquals(2, run.promptVersion);
+        assertEquals(3, run.promptVersion);
         assertEquals(PromptRegistry.instance().latest("assistant").sha256(), run.promptHash);
         assertEquals(GuidanceIndex.corpusHash(), run.corpusHash);
         assertEquals(RunRecorder.userHash("client-2"), run.userIdHash);
@@ -280,7 +280,7 @@ class AiRunRecordingTest {
         assertEquals(1, lines.size(), lines.toString());
         String line = lines.getFirst();
         assertTrue(line.startsWith("AI run id=" + store.runs.getFirst().runId + " kind=chat mode=mock"), line);
-        assertTrue(line.contains("prompt=assistant.v2/") && line.contains("outcome=OK"), line);
+        assertTrue(line.contains("prompt=assistant.v3/") && line.contains("outcome=OK"), line);
         assertFalse(line.contains("marqueur-question-7731") || line.contains("client-2") || line.contains(TOKEN), line);
     }
 
