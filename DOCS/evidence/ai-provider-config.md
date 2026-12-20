@@ -63,6 +63,22 @@ assistant answers 503 `AI_UNAVAILABLE` until it is fixed. The other API endpoint
 
 No new AWS resource is needed: Gemini is called over HTTPS from the existing server.
 
+### Alternative: Groq (OpenAI-compatible API)
+
+Groq needs no code change; it uses the `openai` mode:
+
+```text
+AI_MODE=openai
+AI_BASE_URL=https://api.groq.com/openai/v1
+AI_MODEL=openai/gpt-oss-120b   # tool calling; other models: GET /openai/v1/models
+AI_API_KEY=                    # Groq key, on the machine only
+AI_EMBEDDING_MODEL=            # leave empty: Groq has no embedding model, keyword retrieval is used
+```
+
+Free-tier limits seen on 2026-12-20 (response headers): about 100 requests per day and 8000 tokens per
+minute per model. One assistant turn uses 2 to 4 requests, so the free tier suits a demo or a sample
+evaluation (`AI_EVAL_CASES`, `AI_EVAL_PAUSE_MS`), not the 54-case run.
+
 ## 3. Verify (in this order)
 
 | # | Check | Expected |

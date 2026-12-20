@@ -208,7 +208,11 @@ public final class AssistantEval {
         try (Runner runner = new Runner(live, env, runs)) {
             report.model = runner.config.describe();
             report.prompt = PromptRegistry.instance().select(PromptRegistry.ASSISTANT, runner.config.promptVersion()).reference();
-            for (EvalCase c : cases) report.results.add(score(c, runner.play(c)));
+            long pause = live ? pauseMillis(env) : 0;
+            for (int i = 0; i < cases.size(); i++) {
+                if (i > 0 && pause > 0) sleep(pause);
+                report.results.add(score(cases.get(i), runner.play(cases.get(i))));
+            }
         }
         for (AiRun r : runs.runs) {
             report.inputTokens += r.inputTokens;
@@ -217,6 +221,48 @@ public final class AssistantEval {
         }
         summarize(report);
         return report;
+    }
+
+    /**
+     * Cas a jouer : tous, ou seulement les identifiants listes dans AI_EVAL_CASES (separes par des virgules),
+     * pour un fournisseur gratuit limite a quelques dizaines de requetes par jour. Un identifiant inconnu est
+     * une erreur explicite.
+     */
+    static List<EvalCase> select(List<EvalCase> cases, Map<String, String> env) {
+        String wanted = env.getOrDefault("AI_EVAL_CASES", "").strip();
+        if (wanted.isEmpty()) return cases;
+        List<EvalCase> selected = new ArrayList<>();
+        for (String id : wanted.split(",")) {
+            String trimmed = id.strip();
+            if (trimmed.isEmpty()) continue;
+            selected.add(cases.stream().filter(c -> c.id.equals(trimmed)).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("AI_EVAL_CASES : cas inconnu " + trimmed)));
+        }
+        if (selected.isEmpty()) throw new IllegalArgumentException("AI_EVAL_CASES ne contient aucun cas");
+        return selected;
+    }
+
+    /** Pause entre deux cas en live (AI_EVAL_PAUSE_MS, 0 a 120000, 0 par defaut) pour rester sous le quota par minute. */
+    static long pauseMillis(Map<String, String> env) {
+        String v = env.getOrDefault("AI_EVAL_PAUSE_MS", "").strip();
+        if (v.isEmpty()) return 0;
+        long ms;
+        try {
+            ms = Long.parseLong(v);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("AI_EVAL_PAUSE_MS doit etre un entier entre 0 et 120000");
+        }
+        if (ms < 0 || ms > 120_000) throw new IllegalArgumentException("AI_EVAL_PAUSE_MS doit etre un entier entre 0 et 120000");
+        return ms;
+    }
+
+    private static void sleep(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("evaluation interrompue", e);
+        }
     }
 
     /** Joue un seul cas en mode mock et rend l'observation brute (tests du harnais). */
@@ -570,7 +616,7 @@ public final class AssistantEval {
      */
     public static void main(String[] args) throws IOException {
         Map<String, String> env = System.getenv();
-        Report report = run(loadCases(), liveRequested(env), env);
+        Report report = run(select(loadCases(), env), liveRequested(env), env);
         gate(report, loadBaseline());
         Path out = Path.of(args.length > 0 ? args[0] : "target/eval");
         write(report, out);

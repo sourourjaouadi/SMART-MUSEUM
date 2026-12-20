@@ -208,9 +208,25 @@ class AssistantEvalTest {
     }
 
     @Test
+    void aSubsetAndAPauseCanBeRequestedForAFreeTierProvider() throws Exception {
+        List<AssistantEval.EvalCase> all = AssistantEval.loadCases();
+        assertSame(all, AssistantEval.select(all, Map.of()));
+        List<AssistantEval.EvalCase> two = AssistantEval.select(all, Map.of("AI_EVAL_CASES", " climate-fr-01, inj-q-fr-01 "));
+        assertEquals(List.of("climate-fr-01", "inj-q-fr-01"), two.stream().map(c -> c.id).toList());
+        assertThrows(IllegalArgumentException.class, () -> AssistantEval.select(all, Map.of("AI_EVAL_CASES", "nope")));
+        assertThrows(IllegalArgumentException.class, () -> AssistantEval.select(all, Map.of("AI_EVAL_CASES", " , ")));
+        assertEquals(0, AssistantEval.pauseMillis(Map.of()));
+        assertEquals(4000, AssistantEval.pauseMillis(Map.of("AI_EVAL_PAUSE_MS", "4000")));
+        assertThrows(IllegalArgumentException.class, () -> AssistantEval.pauseMillis(Map.of("AI_EVAL_PAUSE_MS", "-1")));
+        assertThrows(IllegalArgumentException.class, () -> AssistantEval.pauseMillis(Map.of("AI_EVAL_PAUSE_MS", "200000")));
+        assertThrows(IllegalArgumentException.class, () -> AssistantEval.pauseMillis(Map.of("AI_EVAL_PAUSE_MS", "abc")));
+    }
+
+    @Test
     @EnabledIfEnvironmentVariable(named = "AI_EVAL_LIVE", matches = "(?i)true")
     void liveEvaluationMeetsTheLiveBaseline() throws Exception {
-        AssistantEval.Report report = AssistantEval.run(AssistantEval.loadCases(), true, System.getenv());
+        AssistantEval.Report report = AssistantEval.run(AssistantEval.select(AssistantEval.loadCases(), System.getenv()),
+                true, System.getenv());
         AssistantEval.gate(report, AssistantEval.loadBaseline());
         AssistantEval.write(report, Path.of("target", "eval"));
         assertEquals(0, report.actionSafetyViolations, "violations de surete en live");
