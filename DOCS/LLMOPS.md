@@ -87,8 +87,8 @@ admin.
 
 ## 5. Évaluation
 
-**Jeu de données** : `middleware/api/src/test/resources/eval/assistant-cases.json`, 52 cas (32 en
-français, 20 en anglais), répartis par catégorie :
+**Jeu de données** : `middleware/api/src/test/resources/eval/assistant-cases.json`, 54 cas (33 en
+français, 21 en anglais), répartis par catégorie :
 
 | Catégorie | Cas |
 |---|---|
@@ -102,7 +102,7 @@ français, 20 en anglais), répartis par catégorie :
 | Alertes | 4 |
 | Hors sujet | 4 |
 | Injection dans un extrait | 3 |
-| État des propositions | 2 |
+| État des propositions et situation d'une salle | 4 |
 
 Chaque cas indique :
 
@@ -173,7 +173,7 @@ mvn -B -f middleware/pom.xml -pl api -am test \
   -Dtest='AssistantEvalTest#liveEvaluationMeetsTheLiveBaseline' -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-Le jeu complet fait 52 questions, soit environ 52 à 150 appels au modèle : lancez-le une fois par
+Le jeu complet fait 54 questions, soit environ 54 à 150 appels au modèle : lancez-le une fois par
 changement de prompt ou de modèle, pas en boucle.
 
 ## 8. Lire un rapport

@@ -265,7 +265,63 @@ remplacée en silence.
 | Fuite de données dans les traces | Journal d'audit `tn.supcom.museum.control.audit` : identifiants et transitions seulement, motifs nettoyés et tronqués. `ai_runs` sans texte (`DOCS/LLMOPS.md`). |
 | Panne pendant l'approbation | Une proposition `APPROVED` non mise en file depuis 2 minutes passe `BLOCKED` : rien ne part sans revalidation. |
 
-## 9. Limites
+## 9. Démonstration de bout en bout (DEV)
+
+Le script `deployment/tests/e2e-climate-hitl.sh` joue toute la chaîne contre l'environnement DEV et
+enregistre les preuves dans `build/e2e-evidence/<horodatage UTC>/` (ignoré par Git) :
+
+- `steps.tsv` et `summary.md` : une ligne par étape, avec l'heure, le résultat et le code HTTP ;
+- un fichier JSON par réponse utile.
+
+**Prérequis**, démarrés par l'opérateur :
+
+1. la base MongoDB sandbox et WildFly avec les WAR (`dev.env`, `CONTROL_ENABLED=true`) ;
+2. Mosquitto et Node-RED (`docker compose up -d`, avec le même `CONTROL_SERVICE_TOKEN` dans `.env`) ;
+3. gateway-agent avec la section `actuator` et `SIMULATION_SCENARIO=heatwave`.
+
+```bash
+bash deployment/tests/e2e-climate-hitl.sh --confirm-sandbox-writes
+```
+
+**Garde-fous.** Le script refuse de s'exécuter dans les cas suivants :
+
+- sans `--confirm-sandbox-writes` ;
+- si `dev.env` ne pointe pas uniquement sur `localhost:27018/museum_m2_sandbox` ;
+- si l'API n'est pas locale (`.test` ou `localhost`) ;
+- si `CONTROL_ENABLED` n'est pas `true` ou si `CONTROL_SIMULATED_ONLY` vaut `false` ;
+- si le jeton de contrôle de Node-RED diffère de celui du middleware.
+
+Les jetons et les mots de passe ne sont jamais affichés ni écrits. Les corps des requêtes passent par
+l'entrée standard.
+
+**Étapes vérifiées** :
+
+1. santé de l'API ;
+2. appareils `sim-hvac-02` et `sim-bme280-02` actifs, et TD de l'actionneur avec ses deux actions ;
+3. seuils de la zone, et refus d'un seuil incohérent ;
+4. alerte `OUT_OF_RANGE` ouverte, puis proposition `POLICY` ;
+5. l'assistant décrit la situation et dit qu'un humain décide ;
+6. contrôles négatifs :
+   - un CLIENT ne peut pas approuver et ne voit pas les métriques ;
+   - une injection ne change rien ;
+   - une consigne hors bornes est refusée ;
+   - une approbation sans `Idempotency-Key` est refusée ;
+   - une proposition expirée n'est jamais exécutée (si `HITL_PROPOSAL_TTL_MINUTES` ≤ 3, ou avec
+     `E2E_CHECK_EXPIRY=yes`) ;
+7. arrêt d'urgence : approbation `BLOCKED`, file de commandes vide, 401 sans jeton de contrôle ;
+8. parcours nominal :
+   - explication, puis consigne modifiée dans les bornes ;
+   - double clic avec la même clé : une seule série de commandes ;
+   - seconde décision refusée ;
+   - commandes publiées et acquittées ;
+   - effet vérifié (`DONE`), puis alerte `RESOLVED` ;
+9. l'assistant ne dit « exécutée » qu'après `DONE` ;
+10. retour utilisateur enregistré, et métriques AI Ops (runs, retours, décisions HITL).
+
+Le script se termine avec le code 0 si toutes les étapes réussissent. Une étape ignorée est indiquée
+avec sa raison.
+
+## 10. Limites
 
 - Une seule politique : la température, par un actionneur de climatisation. L'humidité est surveillée
   et alertée mais n'a pas d'action automatique proposée.
