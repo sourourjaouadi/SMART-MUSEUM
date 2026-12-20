@@ -195,6 +195,36 @@ class AiOpsServiceTest {
     }
 
     @Test
+    void theMetricsMoveForAKnownRunAndThenForItsFeedback() {
+        AiOpsService ops = new AiOpsService(store, services);
+        AiOpsService.Metrics before = ops.metrics(FROM.toString(), TO.toString());
+        assertEquals(0, before.runs);
+        assertEquals(0, before.feedbackUp + before.feedbackDown);
+
+        AiRun known = run("known-run", "2026-12-11T12:00:00Z", AiRun.CHAT, "gemini", AiRun.OK, 300, 800, 120, 0.0004, "embeddings",
+                new AiRun.ToolCall("getLatestMeasurements", AiRun.OK, 15));
+        known.userIdHash = RunRecorder.userHash(McpFixtures.CLIENT_SALLE_01.userId());
+        store.runs.add(known);
+        AiOpsService.Metrics afterRun = ops.metrics(FROM.toString(), TO.toString());
+        assertEquals(1, afterRun.runs);
+        assertEquals(Map.of("gemini", 1), afterRun.byMode);
+        assertEquals(800, afterRun.inputTokens);
+        assertEquals(1, afterRun.tools.get("getLatestMeasurements").calls);
+        assertEquals(0, afterRun.feedbackUp + afterRun.feedbackDown);
+
+        AiFeedbackService feedback = new AiFeedbackService(store);
+        feedback.submit(McpFixtures.CLIENT_SALLE_01, new AiFeedbackService.FeedbackRequest("known-run", "up", null));
+        AiOpsService.Metrics afterUp = ops.metrics(FROM.toString(), TO.toString());
+        assertEquals(1, afterUp.feedbackUp);
+        assertEquals(1.0, afterUp.feedbackRate);
+
+        feedback.submit(McpFixtures.CLIENT_SALLE_01, new AiFeedbackService.FeedbackRequest("known-run", "down", null));
+        AiOpsService.Metrics afterDown = ops.metrics(FROM.toString(), TO.toString());
+        assertEquals(0, afterDown.feedbackUp, "a new rating replaces the previous one");
+        assertEquals(1, afterDown.feedbackDown);
+    }
+
+    @Test
     void theFeedbackEndpointUsesTheAuthenticatedUser() {
         AiRun r = run("run-1", "2026-12-10T08:00:00Z", AiRun.CHAT, "mock", AiRun.OK, 1, 0, 0, null, null);
         r.userIdHash = RunRecorder.userHash("admin-1");
