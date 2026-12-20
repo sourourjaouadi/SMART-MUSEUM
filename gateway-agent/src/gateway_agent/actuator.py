@@ -252,7 +252,9 @@ class SimulatedHvac:
 class ClimateEnvironment:
     """Déplace les valeurs « centrales » du capteur simulé à chaque lecture.
 
-    - scénario heatwave : la température centrale monte vers heatwave_peak (pas heatwave_step par lecture) ;
+    - heatwave / rapid_change : la température centrale monte progressivement vers sa cible ;
+    - humidity_drift : l'humidité centrale monte vers humidity_drift_peak ;
+    - recovery : la température centrale revient graduellement vers recovery_target_temperature ;
     - climatisation en cool/heat : la température centrale va vers la consigne d'au plus rate_per_reading,
       et l'emporte sur le scénario ;
     - couplage d'humidité (documenté, simplifié) : refroidir de 1 °C augmente l'humidité relative centrale
@@ -264,6 +266,12 @@ class ClimateEnvironment:
     scenario: str = "off"
     heatwave_peak: float = 27.0
     heatwave_step: float = 0.2
+    humidity_drift_peak: float = 68.0
+    humidity_drift_step: float = 1.0
+    rapid_change_peak: float = 27.0
+    rapid_change_step: float = 0.8
+    recovery_target_temperature: float = 21.0
+    recovery_step: float = 0.4
     rate_per_reading: float = 0.3
     humidity_per_degree: float = 1.5
     humidity_cap: float = 70.0
@@ -282,6 +290,14 @@ class ClimateEnvironment:
                 centre["temperature"] = current + min(self.rate_per_reading, target - current)
         elif self.scenario == "heatwave" and centre["temperature"] < self.heatwave_peak:
             centre["temperature"] = min(self.heatwave_peak, centre["temperature"] + self.heatwave_step)
+        elif self.scenario == "humidity_drift" and centre["humidity"] < self.humidity_drift_peak:
+            centre["humidity"] = min(self.humidity_drift_peak, centre["humidity"] + self.humidity_drift_step)
+        elif self.scenario == "rapid_change" and centre["temperature"] < self.rapid_change_peak:
+            centre["temperature"] = min(self.rapid_change_peak, centre["temperature"] + self.rapid_change_step)
+        elif self.scenario == "recovery" and centre["temperature"] > self.recovery_target_temperature:
+            centre["temperature"] = max(
+                self.recovery_target_temperature, centre["temperature"] - self.recovery_step
+            )
 
 
 # ---------------------------------------------------------------------------------------------

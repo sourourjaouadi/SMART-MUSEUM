@@ -2,364 +2,239 @@
 
 ### A connected conservation platform for museum environments
 
-Smart Museum brings together IoT sensing, secure data services, and focused web applications to help museum teams monitor the environmental conditions around their collections. Temperature, humidity, and pressure readings move from devices to a protected API, where authorized staff can review current and historical conditions. An optional conservation assistant can answer questions using approved guidance and read-only museum tools.
+Smart Museum helps museum teams monitor the environmental conditions around collections, investigate changes by room, and respond to potential conservation risks. Sensor readings travel through a validated IoT pipeline into a secured data platform. Staff use role-aware dashboards to review current and historical conditions, while an optional conservation assistant can combine approved guidance with authorized museum data.
 
-> **Project principle:** reliable measurements, traceable sources, and access controlled by the signed-in user's role and zones.
+> **Product principle** · Preserve measurement provenance, enforce access in the backend, and require accountable human approval before a climate-control command can execute.
+
+<p align="center">
+  <img alt="Java 21" src="https://img.shields.io/badge/Java-21-blue?logo=openjdk&logoColor=white">
+  <img alt="Jakarta EE 11" src="https://img.shields.io/badge/Jakarta_EE-11-orange?logo=eclipseide&logoColor=white">
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white">
+  <img alt="MongoDB 7" src="https://img.shields.io/badge/MongoDB-7-47A248?logo=mongodb&logoColor=white">
+  <img alt="IoT MQTT" src="https://img.shields.io/badge/IoT-MQTT%20QoS%201-660066?logo=eclipse-mosquitto&logoColor=white">
+  <img alt="Deployment" src="https://img.shields.io/badge/Deployment-AWS-232F3E?logo=amazonaws&logoColor=white">
+</p>
 
 ---
 
-## At a glance
+## Project at a glance
 
 | | |
 |---|---|
-| **Purpose** | Monitor environmental conditions by museum zone and support preventive conservation decisions. |
-| **Data path** | Sensors or simulator → MQTT → Node-RED → Jakarta EE API → MongoDB. |
-| **User experience** | Installable Client and Admin Progressive Web Apps (PWAs). |
-| **Backend** | Java 25, Jakarta EE 11, WildFly, MongoDB, and Maven. |
-| **Assistant** | Optional LangChain4j assistant, MCP tools, and RAG over approved Markdown guides, with versioned prompts, run tracing, and an evaluation gate in CI (LLMOps). |
-| **Climate control** | Threshold alerts and climate action proposals that run only after an ADMIN approves them (Human-in-the-Loop), on simulated actuators only, with a kill switch per zone. |
-| **Environments** | Isolated local development and a documented AWS production deployment. |
+| **Problem** | Museum teams need reliable, room-level environmental information to support preventive conservation. |
+| **Users** | CLIENT staff review assigned zones; ADMIN staff manage devices, thresholds, alerts, approvals, and operations. |
+| **Telemetry** | BME280 hardware or an explicitly labelled simulator → MQTT → Node-RED → secured REST API → MongoDB. |
+| **Experience** | Two installable React Progressive Web Apps: a conservation dashboard and an administration workspace. |
+| **Intelligence** | Optional LangChain4j assistant, authenticated MCP tools, guide-based RAG, evaluation, feedback, and run metrics. |
+| **Climate response** | Threshold and rate-of-change alerts; bounded simulated HVAC actions move through an ADMIN approval workflow. |
+| **Runtime** | Java 21-compatible Jakarta EE 11 middleware on WildFly, MongoDB 7, Python gateway, Mosquitto, Node-RED. |
+| **Delivery** | GitHub Actions CI builds and verifies release artifacts; protected, manually confirmed CD can deploy to AWS. |
 
-## How the system fits together
+## Architecture
 
-```text
-                         SMART MUSEUM - SYSTEM CONNECTIONS
+```mermaid
+flowchart LR
+  subgraph EDGE["Museum edge"]
+    BME["BME280 sensor\nor simulator"] --> GW["Python gateway agent"]
+  end
+  subgraph PIPE["Telemetry and commands"]
+    MQTT["Mosquitto\nMQTT QoS 1"] <--> NR["Node-RED\nvalidate · label · retry"]
+  end
+  subgraph APP["WildFly application services"]
+    API["API WAR\npublic REST · AI · MCP"]
+    IAM["IAM WAR\naccounts · JWT"]
+    CORE["CORE WAR\nvalidation · climate · control"]
+    API <--> IAM
+    API <--> CORE
+  end
+  DB[("MongoDB 7")]
+  CLIENT["Client PWA"]
+  ADMIN["Admin PWA"]
+  MODEL["Optional hosted LLM\nand embedding provider"]
+  GUIDES["Approved Markdown\nguides · in-memory index"]
 
-  SENSOR AND INGESTION
-  +-------------------+   I2C / generated readings   +------------------+
-  | BME280 or         | ----------------------------> | gateway-agent    |
-  | simulator         |                               | Python           |
-  +-------------------+                               +--------+---------+
-                                                               |
-                                                    MQTT QoS 1 |
-                                                               v
-  +------------------+       telemetry / Thing       +------------------+
-  | Mosquitto broker | ----------------------------> | Node-RED         |
-  +------------------+       Description             | validate, label, |
-                                                     | retry, log      |
-                                                     +--------+---------+
-                                                              |
-                                                HTTP + service token
-                                                              v
-  USERS AND SERVICES                              +---------------------+
-  +------------------+  HTTPS + user JWT          |                     |
-  | Client PWA       | <------------------------> |                     |
-  +------------------+                            |                     |
-                                                  | API WAR             |
-  +------------------+  HTTPS + ADMIN JWT         | public /api routes |
-  | Admin PWA        | <------------------------> |                     |
-  +------------------+                            |                     |
-                                                  +----+------------+---+
-                                                       |            |
-                                  internal HTTP/token  |            | internal HTTP/token
-                                                       v            v
-                                               +-----------+  +-----------+
-                                               | IAM WAR   |  | CORE WAR  |
-                                               | users,    |  | museum    |
-                                               | JWT, ACL  |  | rules/data|
-                                               +-----+-----+  +-----+-----+
-                                                     |              |
-                                                     +------+-------+
-                                                            v
-                                                    +---------------+
-                                                    | MongoDB       |
-                                                    | users, zones, |
-                                                    | devices,      |
-                                                    | measurements, |
-                                                    | things        |
-                                                    +---------------+
-
-  ASSISTANT (inside the API WAR)
-  +------------------+  /api/ai/chat   +------------------+  prompt/context  +----------+
-  | Client PWA       | --------------> | AiChatService    | ---------------> | Chat LLM |
-  +------------------+                 +----+----------+--+                  +----+-----+
-                                             |          ^                         |
-                                  RAG search  |          | optional MCP tool call  |
-                                             v          |                         |
-                                      +--------------+  |  +----------------------+
-                                      | GuidanceIndex|  +--| /api/mcp + MuseumTools|
-                                      +------+-------+     +-----------+----------+
-                                             |                         |
-                                      +------v-------+                  +-----> CORE
-                                      | Approved     |
-                                      | guide files  |
-                                      +--------------+
+  GW -->|"telemetry · status · Thing Description"| MQTT
+  MQTT -->|"telemetry and device discovery"| NR
+  NR -->|"HTTPS/HTTP + ingestion token"| API
+  CLIENT <-->|"HTTPS · user JWT"| API
+  ADMIN <-->|"HTTPS · ADMIN JWT"| API
+  CORE <--> DB
+  IAM <--> DB
+  API <--> MODEL
+  API <--> GUIDES
+  API -. "authenticated MCP tools" .-> CORE
+  CORE -. "approved commands / acknowledgements" .-> NR
+  NR -. "MQTT command and acknowledgement" .-> MQTT
 ```
 
-### Two important request flows
+### Trust boundaries
 
-**Measurement ingestion**
+- Browsers call only the public API. They never connect directly to MongoDB, CORE, IAM, or the MQTT broker.
+- The API validates user JWTs through IAM and enforces role and zone authorization on protected operations.
+- Ingestion uses a dedicated service token. API-to-CORE and API-to-IAM calls use a separate internal service token.
+- New devices enter a pending state. An ADMIN must approve a device before its measurements are accepted.
+- Assistant tools receive the authenticated user's identity and permissions. A model can request a climate proposal, but cannot approve or execute it.
+- Provider keys and service credentials stay in server-side configuration or a secret manager, never in the browser bundle or repository.
 
-1. The gateway publishes one measurement per property to `museum/v1/{zoneId}/{deviceId}/telemetry`.
-2. Node-RED validates the message, assigns its `real` or `simulated` provenance, and forwards it to `POST /api/ingest/measurements`.
-3. The API authenticates the ingestion service and calls CORE. CORE checks the schema, device/zone relationship, physical range, device approval, and declared Thing Description properties before storing the measurement.
-4. A repeated `measurementId` is handled idempotently; new measurements are stored in MongoDB.
+## End-to-end workflows
 
-**Staff access and conservation assistant**
+### 1. Telemetry, validation, and storage
 
-1. A user signs in through `POST /api/auth/login` and receives a short-lived JWT.
-2. The PWAs send that JWT to the public API. The API asks IAM to validate the account and role, then obtains permitted museum data from CORE.
-3. For assistant questions, `AiChatService` retrieves relevant guide excerpts and sends them as context to the configured chat model. The assistant can also call read-only MCP tools; each tool call is authorized for the same user and their zones.
-4. RAG embeddings are optional. `GuidanceIndex` uses vector similarity when configured, otherwise it falls back to keyword retrieval. Its vector store is in memory and is rebuilt after a server restart.
+```mermaid
+sequenceDiagram
+  participant S as BME280 / simulator
+  participant G as Gateway agent
+  participant M as Mosquitto
+  participant N as Node-RED
+  participant A as API
+  participant C as CORE
+  participant DB as MongoDB
 
-### Visual request flows
-
-The system map shows the main connections. The following plain-text flow maps make the steps and decision points easier to follow.
-
-#### 1. Telemetry ingestion
-
-```text
-  [Gateway]       [Mosquitto]        [Node-RED]           [API]             [CORE]          [MongoDB]
-      |                |                  |                  |                 |                |
-      |-- MQTT QoS 1 ->|                  |                  |                 |                |
-      |                |-- telemetry ---->|                  |                 |                |
-      |                |                  |-- validate ------|                 |                |
-      |                |                  |  and label       |                 |                |
-      |                |                  |                  |                 |                |
-      |                |                  |  INVALID --------+--> rejection log                 |
-      |                |                  |  (do not forward)                                  |
-      |                |                  |                                                   |
-      |                |                  |  VALID: POST /api/ingest/measurements              |
-      |                |                  |  + service token                                  |
-      |                |                  |----------------->|                 |                |
-      |                |                  |                  |-- internal ---->|                |
-      |                |                  |                  |   HTTP/token    |                |
-      |                |                  |                  |                 |-- validate     |
-      |                |                  |                  |                 |   schema,      |
-      |                |                  |                  |                 |   device,      |
-      |                |                  |                  |                 |   range,       |
-      |                |                  |                  |                 |   approval,    |
-      |                |                  |                  |                 |   Thing Desc.  |
-      |                |                  |                  |                 |                |
-      |                |                  |                  |                 |-- insert by -->|
-      |                |                  |                  |                 | measurementId |
-      |                |                  |                  |                 |<-- stored -----|
-      |                |                  |<-- 202 new or 200 duplicate -------|                |
-      |                |                  |                  |                 |                |
-      |                |                  |  Validation error: log; do not retry permanently   |
-      |                |                  |  Network/5xx: retry using the same measurementId    |
+  S->>G: temperature, humidity, pressure
+  G->>M: timestamped measurement · UUID · MQTT QoS 1
+  M->>N: museum/v1/{zoneId}/{deviceId}/telemetry
+  N->>N: validate payload and topic; assign real/simulated provenance
+  alt Valid message
+    N->>A: POST /api/ingest/measurements + service token
+    A->>C: authenticated internal request
+    C->>C: validate device, zone, range, approval, Thing Description
+    C->>DB: insert once by measurementId
+    C->>C: evaluate configured climate rules
+    C-->>N: accepted or idempotent duplicate
+  else Invalid or rejected message
+    N->>N: record rejection; do not retry permanent errors
+  end
 ```
 
-#### 2. Sign-in and authorized dashboard data
+Each measurement has a UTC `observedAt` timestamp and UUID `measurementId`. Node-RED determines `source` from the device/gateway identity so simulated readings cannot be presented as hardware readings. Transient HTTP/network failures retry using the same measurement ID; the backend treats duplicates idempotently.
 
-```text
-  SIGN IN
-  Museum staff        Client/Admin PWA           API WAR              IAM WAR           MongoDB
-       |                       |                    |                    |                 |
-       |-- enter details ----->|                    |                    |                 |
-       |                       |-- POST /api/auth/login ---------------->|                 |
-       |                       |                    |-- verify account ->|                 |
-       |                       |                    |                    |-- read user --->|
-       |                       |                    |                    |<-- account -----|
-       |                       |                    |<-- identity/role --|                 |
-       |                       |<-- JWT + profile --|                    |                 |
+### 2. Climate monitoring and human-approved control
 
-  READ AN AUTHORIZED ZONE
-       |                       |                    |                    |                 |
-       |-- open zone --------->|                    |                    |                 |
-       |                       |-- GET measurements + Bearer JWT ------->|                 |
-       |                       |                    |-- revalidate JWT ->|                 |
-       |                       |                    |<-- identity/role --|                 |
-       |                       |                    |                    |                 |
-       |                       |                    |-- check role and zone                |
-       |                       |                    |-- request data ---> CORE WAR        |
-       |                       |                    |                    |-- read records ->|
-       |                       |                    |                    |<-- measurements -|
-       |                       |<-- authorized JSON result --------------|                 |
-       |<-- readings, status, and freshness -----------------------------|                 |
+CORE evaluates accepted readings against per-zone thresholds, including out-of-range and rate-of-change rules. Alerts are persisted, refreshed while active, and resolved when conditions recover. CLIENT users can view alerts for their assigned zones; ADMIN users can review and acknowledge them.
 
-  The browser talks only to the public API; IAM, CORE, and MongoDB remain server-side.
+For eligible temperature alerts, the policy layer may create a bounded climate-action proposal. The actuator path is explicitly simulated and guarded by policy limits, proposal expiry, command acknowledgement, audit records, and a kill switch. An ADMIN reviews and approves or rejects a proposal; approval does not bypass the policy engine. Humidity and rate-of-change alerts do not imply an actuator action.
+
+```mermaid
+stateDiagram-v2
+  [*] --> PENDING: policy creates bounded proposal
+  PENDING --> APPROVED: ADMIN approval
+  PENDING --> REJECTED: ADMIN rejection
+  PENDING --> EXPIRED: proposal timeout
+  APPROVED --> QUEUED: commands created
+  QUEUED --> EXECUTING: MQTT dispatch / acknowledgement
+  EXECUTING --> DONE: acknowledgements + effect verified
+  EXECUTING --> FAILED: rejection, timeout, or failed effect
+  APPROVED --> CANCELLED: kill switch / policy cancellation
+  DONE --> [*]
 ```
 
-The browser never connects directly to IAM, CORE, or MongoDB. Authorization is enforced by the backend on each protected request, not by hiding controls in the UI.
+The complete state machine (including `BLOCKED` on revalidation), the MQTT `cmd`/`ack` contract, the configuration, and the security analysis are in [`DOCS/CLIMATE_AGENT_HITL.md`](DOCS/CLIMATE_AGENT_HITL.md).
 
-#### 3. Assistant question, RAG, and optional MCP tool call
+### 3. Conservation assistant, MCP, and RAG
 
-```text
-  [Staff]
-     |
-     v
-  [Client PWA] -- POST /api/ai/chat + user JWT --> [AiChatResource / AiChatService]
-                                                         |
-                  +--------------------------------------+-------------------+
-                  |                                                          |
-                  v                                                          v
-          [GuidanceIndex]                                           [Configured chat LLM]
-                  |                                                          |
-        +---------+----------+                                  answer / optional tool request
-        |                    |                                                 |
-        v                    v                                                 | if requested
-  [Approved guide      [Embedding model]                                       v
-   Markdown files]       optional                                  [MCP Streamable HTTP]
-                             |                                      POST /api/mcp + same JWT
-                             +--> vectors in an in-memory index                 |
-                                                                                 v
-                                                              [McpServer -> registry -> MuseumTools]
-                                                                                 |
-                                                 +-------------------------------+----------------+
-                                                 |                                                |
-                                                 v                                                v
-                                      [CORE: authorized live data]                    [GuidanceIndex]
-                                                 |                                                |
-                                                 +-------------------- tool result ---------------+
-                                                                      |
-                                                                      v
-                                                        [AiChatService -> chat LLM]
-                                                                      |
-                                                                      v
-                                    [PWA shows answer + used tools + source references]
+The Client PWA sends chat requests to the API with the user's JWT. The assistant can retrieve relevant excerpts from the team's approved conservation guides and, when configured, call authenticated MCP tools for permitted museum data. Tools include zone/measurement lookup, approved guidance search, active alerts, thresholds, proposal lookup, and climate-action proposal requests. Each call is bounded and authorized server-side; tool activity is audited.
 
-  Retrieval behavior:
-    embeddings configured and successful -> vector similarity search
-    otherwise / no qualifying vector hit -> keyword fallback
-```
+The RAG corpus currently consists of three team-authored Markdown guides covering temperature/humidity, light/UV, and dust/pollutants/vibrations. Embedding search is optional and falls back to keyword search. **The embedding index is held in JVM memory and rebuilt after restart; Qdrant is not currently integrated.** The assistant is a decision-support feature, not a substitute for a conservator.
 
-The initial guide retrieval is performed by the API before the model response. MCP tool calls are optional and remain read-only; the same user's JWT is forwarded so each call uses that user's permissions.
+### 4. LLMOps and quality feedback
 
-#### 4. Device discovery and approval
+The API supports versioned assistant prompts, per-run records, aggregated operational metrics, estimated token costs when configured, user feedback, and an evaluation harness. The regular evaluation path runs deterministically without a paid model; a live-provider evaluation is a separate manual workflow and requires its protected provider secret. The admin workspace exposes aggregate AI Ops and feedback views. Details, including how to run and read an evaluation, are in [`DOCS/LLMOPS.md`](DOCS/LLMOPS.md).
 
-```text
-  Gateway publishes Thing Description
-                  |
-                  v
-  Node-RED validates announcement
-                  |
-                  v
-  POST /api/things (ingestion service token)
-                  |
-                  v
-  CORE records device as PENDING
-                  |
-                  v
-         ADMIN reviews device
-             /           \
-       APPROVE             REJECT
-          |                   |
-          v                   v
-  Device becomes ACTIVE   Device becomes REJECTED
-          |                   |
-          v                   v
-  Measurements enter      Measurements are
-  validation chain        refused
-```
+## Components and ownership
 
-## Project components
-
-| Component | Location | Responsibility |
+| Layer | Repository path | Responsibility |
 |---|---|---|
-| **Gateway agent** | [`gateway-agent/`](gateway-agent/) | Python service for reading a BME280 or generating simulated readings; publishes telemetry, device status, and Thing Descriptions. Optional simulated HVAC actuator (`sim-hvac-02`) driven by approved MQTT commands. |
-| **MQTT broker** | [`mosquitto/`](mosquitto/) | Carries device telemetry and announcements, plus approved commands (`cmd`) and acknowledgements (`ack`), using MQTT. |
-| **Integration flow** | [`node-red/`](node-red/) | Validates inbound messages, assigns provenance, forwards them to the API, retries transient failures, and logs rejected messages. A separate tab relays approved commands to actuators and their acknowledgements to the API. |
-| **Shared contracts** | [`middleware/contracts/`](middleware/contracts/) | Shared request/response types used by the separately deployed Java applications. |
-| **Public API** | [`middleware/api/`](middleware/api/) | REST endpoints, authentication bridge, ingestion, assistant, MCP server, and HTTP clients for CORE and IAM. |
-| **Identity and access** | [`middleware/iam/`](middleware/iam/) | User accounts, password hashing, JWT issue/validation, roles, and zone permissions. |
-| **Museum core** | [`middleware/core/`](middleware/core/) | Museum business rules, measurement validation, device discovery, Thing Descriptions, zones, thresholds, alerts, action proposals, command outbox, and persistence. |
-| **Client PWA** | [`pwa-client/`](pwa-client/) | CLIENT-facing conservation dashboard, readings, history, alerts, and assistant panel with answer feedback. |
-| **Admin PWA** | [`pwa-admin/`](pwa-admin/) | ADMIN-facing device approval, zone/location management, CLIENT account creation, alerts, zone thresholds, action decisions (approve, modify, reject, kill switch), and AI Ops metrics. |
-| **Database** | MongoDB configuration in [`middleware/`](middleware/) and [`deployment/`](deployment/) | CORE owns museum records; IAM owns user records. Assistant conversation persistence is also supported by the API. |
-| **Build and operations** | [`deployment/`](deployment/) | Local setup, release build, WildFly configuration, deployment, health checks, and recovery scripts. |
+| Edge gateway | [`gateway-agent/`](gateway-agent/) | Python service reads a BME280 or generates simulated readings; publishes telemetry, status, and W3C WoT Thing Descriptions. |
+| MQTT transport | [`mosquitto/`](mosquitto/) | Local and production broker configuration, TLS options, per-device credentials, and topic ACLs. |
+| Ingestion orchestration | [`node-red/`](node-red/) | Validates telemetry/discovery messages, labels provenance, forwards to the API, retries transient failures, and records rejects. Also bridges simulated control commands and acknowledgements. |
+| Shared contracts | [`middleware/contracts/`](middleware/contracts/) | DTOs and shared API/domain contracts for separately deployed services. |
+| Public API | [`middleware/api/`](middleware/api/) | Public REST resources, authentication bridge, ingestion boundary, assistant, MCP server, climate/alert/action endpoints, and internal-service client. |
+| Identity service | [`middleware/iam/`](middleware/iam/) | User accounts, password hashing, JWT issue/validation, roles, and account authorization. |
+| Domain service | [`middleware/core/`](middleware/core/) | Measurement validation and persistence, device discovery/approval, thresholds, alert evaluation, climate policy, proposals, commands, and audit data. |
+| Client application | [`pwa-client/`](pwa-client/) | Zone-scoped conservation dashboard, current and historical readings, alert panel, and assistant experience. |
+| Admin application | [`pwa-admin/`](pwa-admin/) | Device and zone administration, thresholds, alerts, HITL proposals, simulated control, and AI Ops. Live user listing is not available. |
+| Contracts and API exploration | [`contracts/`](contracts/) · [`postman/`](postman/) | OpenAPI contract and Postman collection. |
+| Build and operations | [`.github/workflows/`](.github/workflows/) · [`deployment/`](deployment/) | CI, verified release packaging, protected manual CD, local setup, AWS provisioning, TLS, backup, health, and recovery procedures. |
+| Technical documentation | [`DOCS/`](DOCS/) | Architecture, IoT and AI/MCP notes, deployment evidence, audits, and handoffs. |
 
-The middleware is a Maven multi-module project. `contracts` is a shared JAR; `api`, `iam`, and `core` are separate WAR deployments. API communicates with CORE and IAM over authenticated internal HTTP; they do not share CDI services.
+The middleware is a Maven multi-module project. CORE, IAM, and API are separate WARs; the shared contracts module is packaged where needed. Internal service communication is authenticated HTTP, and MongoDB access stays inside the backend services.
 
-### Assistant, MCP, and RAG code map
+## Technology stack
 
-| File or directory | What to look at |
+| Concern | Technology |
 |---|---|
-| [`AiChatResource.java`](middleware/api/src/main/java/tn/supcom/museum/api/ai/AiChatResource.java) | Authenticated chat and conversation endpoints. |
-| [`AiChatService.java`](middleware/api/src/main/java/tn/supcom/museum/api/ai/AiChatService.java) | Chat orchestration, retrieved context, language-model integration, and MCP client. |
-| [`GuidanceIndex.java`](middleware/api/src/main/java/tn/supcom/museum/api/ai/GuidanceIndex.java) | Guide chunking, optional embedding index, similarity search, and keyword fallback. |
-| [`McpResource.java`](middleware/api/src/main/java/tn/supcom/museum/api/mcp/McpResource.java), [`McpServer.java`](middleware/api/src/main/java/tn/supcom/museum/api/mcp/McpServer.java) | Authenticated MCP HTTP endpoint and JSON-RPC handling. |
-| [`McpToolRegistry.java`](middleware/api/src/main/java/tn/supcom/museum/api/mcp/McpToolRegistry.java), [`MuseumTools.java`](middleware/api/src/main/java/tn/supcom/museum/api/mcp/MuseumTools.java) | Tool schemas and their read-only implementations, including `searchApprovedGuidance`. |
-| [`guides/`](middleware/api/src/main/resources/guides/) | The approved temperature/humidity, light/UV, and dust/vibrations guide corpus. |
-| [`AI_MCP.md`](DOCS/AI_MCP.md) | Detailed assistant, MCP, and RAG design and behavior. |
+| Edge | Raspberry Pi-compatible Python gateway, BME280, Paho MQTT |
+| Messaging and flows | Eclipse Mosquitto, MQTT QoS 1, Node-RED |
+| Backend | Java 21 target, Jakarta EE 11, Jakarta REST/CDI, WildFly 42, Maven |
+| Persistence | MongoDB 7, Jakarta Data/JNoSQL plus MongoDB driver for atomic workflow operations |
+| Web applications | React 19, Vite, Vitest, installable PWAs |
+| AI | LangChain4j, configurable mock/Ollama/OpenAI-compatible/Gemini provider paths, MCP Streamable HTTP |
+| Delivery | GitHub Actions, release manifests/checksums, AWS EC2, automated HTTPS certificate renewal |
 
-The chat model (`AI_MODEL`) and embedding model (`AI_EMBEDDING_MODEL`) are separate settings. Guide chunks are embedded once per application instance when vector search is enabled; query embeddings are generated at search time. If embeddings are not configured, initialization fails, or no vector result passes the threshold, keyword search is used. The current guide corpus is a bounded reference set, not a general conservation knowledge base.
+## Current feature status
 
-## What users can access
-
-### Public API
-
-The API base path is `/api`. The authoritative endpoint contract is [`contracts/openapi.yaml`](contracts/openapi.yaml).
-
-| Endpoint | Access | Purpose |
+| Capability | Status in `main` | Notes |
 |---|---|---|
-| `GET /api/health` | Public health check | API and database health. |
-| `POST /api/auth/login` | Public | Sign in and receive a JWT. |
-| `GET /api/zones`, `GET /api/devices` | Bearer JWT | View zones and devices permitted for the signed-in user. |
-| `GET /api/measurements/latest?zoneId=...` | Bearer JWT | Read current measurements for an authorized zone. |
-| `GET /api/measurements?...` | Bearer JWT | Read filtered measurement history. |
-| `POST /api/ai/chat` | Bearer JWT | Ask the conservation assistant. |
-| `POST /api/mcp` | Bearer JWT | MCP Streamable HTTP endpoint for compatible clients. |
-| `GET /api/alerts`, `GET/PUT /api/zones/{zoneId}/thresholds` | Bearer JWT (writes: ADMIN) | Climate alerts and zone thresholds, filtered by zone. |
-| `GET /api/actions`, `POST /api/actions/{id}/approve` and related | Bearer JWT (decisions: ADMIN) | Action proposals and human decisions; see [`DOCS/CLIMATE_AGENT_HITL.md`](DOCS/CLIMATE_AGENT_HITL.md). |
-| `POST /api/ai/feedback`, `GET /api/ai/ops/metrics` | Bearer JWT (metrics: ADMIN) | Assistant feedback and LLMOps metrics; see [`DOCS/LLMOPS.md`](DOCS/LLMOPS.md). |
-| `/api/control/commands/...`, `/api/control/devices/{id}/presence` | Control service token | Node-RED command bridge; not browser endpoints. |
-| `POST /api/ingest/measurements`, `POST /api/things` | Ingestion service token | Device data and Thing Description ingestion; not browser endpoints. |
+| Telemetry pipeline | Implemented | Real BME280 supported; simulation is available and provenance-labelled. Production acceptance records previously used simulated readings. |
+| Device discovery and approval | Implemented | W3C Thing Description announcement flows through Node-RED; ADMIN approval gates measurement acceptance. |
+| Role/zone-scoped dashboards | Implemented | Backend authorization applies to protected data operations. |
+| Climate thresholds and alerts | Implemented in code | Threshold and alert APIs, persisted alert state, client display, and admin acknowledgement controls exist. Verify latest deployment and browser refresh behavior before demo. |
+| Human-approved climate actions | Implemented in code | Policy-bounded, simulated actuator workflow with ADMIN decision, MQTT command/ack bridge, audit, expiry, and kill switch. Verify end-to-end in the target environment. |
+| Assistant and MCP | Implemented in code | Provider configuration is required for live model responses; mock mode is the default standalone mode for offline use. Provider errors do not silently fall back to mock. Tools are user-scoped. |
+| RAG | Implemented with bounded corpus | Embeddings are optional; keyword fallback is available. Vector storage is in-memory. |
+| Qdrant | Not integrated | Add only if persistent/shared vector storage is a project or rubric requirement. |
+| LLMOps | Implemented in code and CI | Versioned prompts, run metrics, feedback, deterministic evaluation, and optional manual live evaluation. Confirm provider setup for live behavior. |
+| MongoDB CRUD | Domain operations implemented | Demonstrate only the operations exposed by current APIs; this is not a claim that every collection has a public CRUD interface. |
+| Production deployment | Documented and previously accepted | See [production operations and dated acceptance evidence](deployment/production/README.md). Confirm current deployed commit/health independently. |
+| SSL Labs A+ | Not asserted here | TLS configuration and historical TLS checks are documented; capture a fresh external grade before claiming A+. |
 
-The MCP tools are read-only except one:
+## Repository layout
 
-- read-only: `listMyZones`, `getLatestMeasurements`, `getHistoricalMeasurements`, `getDeviceStatus`, `searchApprovedGuidance`, `getActiveAlerts`, `getZoneThresholds` and `getActionProposals`;
-- `requestClimateAction` only creates a `PENDING` proposal that an ADMIN must approve. There is no tool to approve or execute an action.
+```text
+SMART-MUSEUM/
+├── .github/workflows/       CI, frontend/middleware checks, LLM evaluation, protected CD
+├── gateway-agent/           Python BME280 gateway and simulator
+├── mosquitto/               MQTT broker, TLS, accounts, and ACLs
+├── node-red/                Telemetry, discovery, retry, and command bridge flows
+├── middleware/
+│   ├── contracts/           Shared service contracts
+│   ├── core/                Museum domain, climate, control, and persistence
+│   ├── iam/                 Authentication and identity
+│   ├── api/                 REST API, assistant, MCP, and guide corpus
+│   └── config/              Environment examples (no live secrets)
+├── pwa-client/              Client conservation PWA
+├── pwa-admin/               Admin and operations PWA
+├── contracts/               OpenAPI contract
+├── postman/                 API request collection
+├── deployment/              Local setup, AWS, CI release, TLS, backups, recovery
+└── DOCS/                    Architecture, feature guidance, audits, handoffs
+```
 
-Authorization is checked server-side; an AI model cannot grant itself access to another zone.
-
-### Application URLs
-
-**Production**
-
-- Client PWA: <https://www.smartmuseum-iot.me/> (the old <https://client.smartmuseum-iot.me/> redirects there)
-- Admin PWA: <https://admin.smartmuseum-iot.me/>
-- API health: <https://api.smartmuseum-iot.me/api/health>
-
-Sign in with an account provisioned for the environment. No credentials are included in this repository.
-
-**Local WildFly development**
-
-- Client PWA: <https://smartmuseum.test/>
-- Admin PWA: <https://admin.smartmuseum.test/>
-- API: <https://api.smartmuseum.test/api>
-- API health: <https://api.smartmuseum.test/api/health>
-- CORE/IAM health probes: `http://localhost:8080/core/health` and `http://localhost:8080/iam/health` (local/internal only)
-
-The local host aliases and trusted development certificate must be configured first. See [`deployment/README.md`](deployment/README.md) for the complete Windows/PowerShell procedure.
-
-## Run and develop locally
+## Getting started
 
 ### Prerequisites
 
-- Java 25 JDK and Maven. The middleware currently compiles with Java 21 compatibility (`maven.compiler.release=21` in `middleware/pom.xml`).
-- WildFly 42 for the full backend deployment
-- Node.js and npm for the PWAs
-- Docker Desktop with Compose for the isolated MongoDB sandbox and optional IoT services
-- Python for gateway-agent tests; a Raspberry Pi is not required for simulated mode
-- mkcert and OpenSSL for local HTTPS
+- Java 21 JDK and Maven
+- Node.js and npm
+- Docker Desktop with Compose for local MongoDB and optional IoT services
+- WildFly 42 for a full local backend deployment
+- Python for the gateway; Raspberry Pi hardware is optional for simulation
+- mkcert/OpenSSL for the documented local HTTPS workflow
 
-### Full-stack development
+### Full local development
 
-The safe local profile uses a dedicated MongoDB sandbox. From the repository root in PowerShell:
+Use the isolated development MongoDB sandbox. Do not point local scripts at production data.
 
 ```powershell
 docker compose -f middleware/docker-compose.m2-sandbox.yml up -d
-```
-
-If local configuration has not been initialized, create your own ignored development configuration and sandbox administrator through the documented initializer. It prompts for credentials and generates local secrets; do not copy credentials into source files or commit environment files.
-
-```powershell
 .\deployment\initialize-dev-environment.ps1 -CreateBootstrapAdmin
-```
-
-Prepare the local certificate and WildFly configuration, then build, start, and deploy using the guarded scripts described in [`deployment/README.md`](deployment/README.md):
-
-```powershell
 .\deployment\prepare-local-https.ps1
 .\deployment\build-all.ps1
 ```
 
-The full procedure also configures WildFly ports and hosts, starts the server, and deploys the WARs. Do not point local testing at a production database or place secrets in Git.
+Follow [`deployment/README.md`](deployment/README.md) for WildFly host/port setup, starting services, and deploying the five WARs. The initializer creates local ignored configuration and prompts for credentials; keep all generated secrets out of Git.
 
-### Run a PWA on its own
-
-Each PWA can run with mock data for UI development:
+### Develop a PWA independently
 
 ```powershell
 Push-Location pwa-client
@@ -368,94 +243,72 @@ npm run dev
 Pop-Location
 ```
 
-Use the URL printed by Vite. Start the Admin PWA similarly from `pwa-admin`. To connect a PWA to a backend, configure its public `VITE_API_BASE_URL` and API data mode as described in that PWA's README and ensure the backend CORS allowlist includes the exact browser origin. Never put secrets in `VITE_*` variables.
+For the admin UI, use `pwa-admin` in place of `pwa-client`. Standalone development uses mock data. To connect to an API, set the documented public API URL and data mode; never put credentials or provider keys in `VITE_*` variables.
 
-### Run the IoT chain
+### Run the simulator and messaging services
 
-The gateway can be configured for a simulator when hardware is unavailable. For local Mosquitto and Node-RED, follow [`node-red/README.md`](node-red/README.md) and [`mosquitto/README.md`](mosquitto/README.md). Configure service credentials outside tracked files. A complete simulator-to-API demonstration also requires the backend to be running and its ingestion token to match the Node-RED configuration.
+Configure ignored gateway settings and service credentials using [`gateway-agent/README.md`](gateway-agent/README.md), [`node-red/README.md`](node-red/README.md), and [`mosquitto/README.md`](mosquitto/README.md). The complete path requires a running API and a matching ingestion service token. Simulated devices retain the `simulated` provenance label.
 
-## Build and test
+### Configure the assistant
 
-Build the PWAs and middleware, run their tests, and package the five deployable WARs:
+Provider configuration is server-side. See [`DOCS/AI_MCP.md`](DOCS/AI_MCP.md) and `middleware/config/*.env.example` for supported modes, model/embedding settings, MCP URL, and operational settings. `AI_MODE=mock` works without a provider and is appropriate for offline development or a demo fallback. A live provider requires valid environment configuration and protected credentials; do not commit keys.
+
+## Build, tests, and delivery
+
+The repository includes focused suites for middleware, both PWAs, the gateway, Node-RED, MongoDB integration stores, and deployment scripts. CI runs the checks from GitHub-hosted environments. **This README update does not imply that the current source was built or tested locally.**
+
+From a configured development machine, the combined local build/test script is:
 
 ```powershell
 .\deployment\build-all.ps1
 ```
 
-Focused test commands:
+Individual suite commands and runtime acceptance procedures are in [`deployment/README.md`](deployment/README.md). The CI release workflow builds the five WAR artifacts with a commit-bound manifest and checksums. The production CD workflow is manual and requires a successful CI push build on `main`, explicit deployment confirmation, and the protected production environment approval.
 
-```powershell
-mvn -f middleware/pom.xml clean verify
+## Deployment and operations
 
-Push-Location pwa-client
-npm test
-Pop-Location
+Production setup, public endpoints, AWS provisioning, WildFly edge/TLS configuration, certificate renewal, backup/restore, health checks, and recovery steps are documented in [`deployment/production/README.md`](deployment/production/README.md). Dated acceptance evidence is available under [`DOCS/deployment/`](DOCS/deployment/); read the report date and deployed commit when using it as evidence. Production credentials and provider keys are managed outside the repository.
 
-Push-Location pwa-admin
-npm test
-Pop-Location
+## Security model
 
-Push-Location gateway-agent
-python -m pytest -q
-Pop-Location
+- Short-lived user JWTs; role-based access for `ADMIN` and `CLIENT`; zone-level checks for client data.
+- Separate ingestion and internal-service credentials; no client-facing database or internal-service access.
+- BCrypt password hashing and server-side provider credentials.
+- Device approval before ingestion is trusted; explicit `real`/`simulated` source provenance.
+- MCP request/origin/size bounds, user-scoped tools, result limits, and redacted audit records. The climate-action request tool can create a bounded proposal; approval and execution remain outside the model.
+- Human approval and policy validation for control proposals; bounded commands, expiry, acknowledgements, and kill-switch support.
+- Production scripts configure HTTPS/TLS, security headers, constrained listener exposure, and certificate renewal. Verify the live endpoint and current SSL Labs rating before making a grade claim.
 
-node --test node-red/test/flows.test.mjs
-```
+## Known boundaries
 
-Deployment, release verification, and runtime acceptance checks are documented under [`deployment/`](deployment/). Runtime acceptance tests write test data to the isolated local sandbox; read the script's confirmation requirements before running them.
+- Production readings recorded in the available acceptance report came from a simulator; do not label them as real BME280 measurements.
+- Device MQTT status topics exist, but complete backend ingestion/availability status should be verified before relying on dashboard freshness.
+- RAG currently has a small approved guide corpus and an in-memory vector index; it is neither Qdrant-backed nor intended as a general conservation knowledge base.
+- Live model behavior depends on provider configuration. Mock mode is a separate explicit operating mode; provider errors do not silently become live model responses.
+- The simulated HVAC workflow demonstrates controlled decision-making, not a deployed physical climate-control system. Command dispatch is disabled by default (`CONTROL_ENABLED=false`) and restricted to simulated actuators by default.
+- The Admin UI does not expose a live account-list endpoint.
+- Production acceptance documents describe the state observed on their recorded dates. Confirm current AWS state, CI run, and deployed release before a presentation.
 
-## Security and data boundaries
+## Documentation index
 
-- People authenticate with a short-lived JWT; Node-RED ingestion uses a separate service token.
-- API-to-CORE/IAM calls use a distinct internal service token. CORE, IAM, MongoDB, and WildFly management are not public client interfaces.
-- ADMIN/CLIENT roles and CLIENT zone permissions are enforced by the backend on each request.
-- Newly discovered devices require ADMIN approval before their measurements are trusted.
-- Passwords are stored as BCrypt hashes. Secrets belong in local/server environment configuration or a secret manager, never in Git, browser bundles, logs, or this README.
-- MCP tools are scoped to the authenticated user, bounded in request/result size, and audited; the only writing tool creates a proposal, never a command. The AI provider key is server-side configuration.
-- No actuator command is sent without an explicit ADMIN approval, revalidated just before sending. Only simulated `sim-*` actuators can be controlled (`CONTROL_SIMULATED_ONLY=true`). The Node-RED bridge uses its own control token.
-- `ai_runs` traces contain no question, answer, or prompt text and no raw user id (HMAC hash only).
-- Development and production databases/configuration are separate. Use the isolated DEV MongoDB sandbox for local testing.
+| Guide | What it covers |
+|---|---|
+| [Architecture and project context](DOCS/PROJECT_ARCHITECTURE_AND_CONTEXT.md) | System structure, boundaries, roles, and subsystem context. |
+| [AI, MCP, and RAG](DOCS/AI_MCP.md) | Assistant operation, tools, provider setup, guide retrieval, and limitations. |
+| [Climate monitoring and HITL control](DOCS/CLIMATE_AGENT_HITL.md) | Alert rules, proposal state machine, policy bounds, MQTT command contract, kill switch, and security analysis. |
+| [LLMOps](DOCS/LLMOPS.md) | Prompt registry, run tracing and privacy, metrics, feedback, evaluation dataset, CI gate, and live evaluation. |
+| [RAG validation report](DOCS/RAG_TEST_REPORT.md) | Retrieval validation evidence. |
+| [Client PWA](DOCS/pwa-client.md) | Client UI and integration behavior. |
+| [Admin PWA](DOCS/ADMIN_PWA.md) | Admin UI, APIs, and mock/live behavior. |
+| [IoT audit](DOCS/P1_IOT_AUDIT.md) | Gateway, Node-RED, broker, test evidence, and hardware caveats. |
+| [IoT scenarios and end-to-end walkthrough](DOCS/evidence/iot-scenarios-and-e2e.md) | Simulator scenarios, telemetry tracing, sandbox inspection, alert/recovery flow, and safe CRUD scope. |
+| [IoT demo operator card](DOCS/evidence/iot-demo-operator-card.md) | Short presentation runbook and fallback steps. |
+| [IoT verification evidence](DOCS/evidence/iot-e2e-evidence.md) | Checks completed locally and end-to-end environment limits. |
+| [OpenAPI contract](contracts/openapi.yaml) | API request/response contract. |
+| [Local deployment](deployment/README.md) | Development environment and local deployment workflow. |
+| [Production operations](deployment/production/README.md) | AWS setup, release, TLS, recovery, and operations. |
+| [Production acceptance reports](DOCS/deployment/) | Dated deployment and runtime evidence. |
 
-## Current scope and known limitations
+---
 
-- Real BME280 hardware is supported by the gateway, but deployed demonstration readings may be simulated; provenance is represented explicitly.
-- The MQTT device-status topic is relayed to the middleware only as device presence for HITL revalidation (control bridge); general status ingestion is not connected.
-- Alerts are shown in the PWAs, but no e-mail or push notification is sent.
-- Climate control drives simulated actuators only; no real HVAC is controlled. Control is off by default in production.
-- The Admin user-list page is not backed by an endpoint.
-- The assistant only has the approved guides in [`guides/`](middleware/api/src/main/resources/guides/); it should not be presented as covering topics outside them. The vector index is in memory, not a persistent vector database.
-
-## Repository map
-
-```text
-SMART-MUSEUM/
-├── gateway-agent/          Python device gateway and tests
-├── mosquitto/              MQTT broker configuration
-├── node-red/               Ingestion flow and tests
-├── middleware/
-│   ├── contracts/           Shared Java contracts
-│   ├── core/                Museum domain, validation, and persistence
-│   ├── iam/                 Authentication and authorization
-│   ├── api/                 REST, assistant, MCP, and guide corpus
-│   └── config/              Example configuration templates
-├── pwa-client/              Client React/Vite PWA
-├── pwa-admin/               Admin React/Vite PWA
-├── contracts/               Public OpenAPI contract
-├── postman/                 API request collection
-├── deployment/              Build, local setup, release, and operations
-└── DOCS/                    Architecture, feature guides, and handoffs
-```
-
-## Further reading
-
-- [Project architecture and context](DOCS/PROJECT_ARCHITECTURE_AND_CONTEXT.md)
-- [Assistant, MCP, and RAG guide](DOCS/AI_MCP.md)
-- [Climate monitoring and Human-in-the-Loop control](DOCS/CLIMATE_AGENT_HITL.md)
-- [LLMOps: prompts, tracing, metrics, and evaluation](DOCS/LLMOPS.md)
-- [RAG test report](DOCS/RAG_TEST_REPORT.md)
-- [Client PWA guide](DOCS/pwa-client.md)
-- [Admin PWA guide](DOCS/ADMIN_PWA.md)
-- [Local deployment guide](deployment/README.md)
-- [Production deployment guide](deployment/production/README.md)
-- [OpenAPI contract](contracts/openapi.yaml)
-- [Attribution](ATTRIBUTION.md)
+<p align="center"><sub>Smart Museum · Reliable observations, responsible decisions, accountable control.</sub></p>

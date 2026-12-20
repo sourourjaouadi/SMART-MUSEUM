@@ -74,4 +74,9 @@ def open_sensor(cfg: Config, environment=None) -> Sensor:
     from .simulator import SimulatedSensor  # tâche A8
 
     # environment : climatisation et scénario simulés (actuator.ClimateEnvironment), sinon None.
-    return SimulatedSensor(environment=environment)
+    initial_readings = None
+    if cfg.simulation.scenario == "recovery":
+        # Begin above the normal demo target so restarting into this profile visibly
+        # demonstrates the recovery trend without altering the published payload.
+        initial_readings = {"temperature": cfg.simulation.recovery_start_temperature}
+    return SimulatedSensor(seed=cfg.simulation.seed, environment=environment, initial_readings=initial_readings)
