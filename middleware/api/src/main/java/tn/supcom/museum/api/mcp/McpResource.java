@@ -45,12 +45,11 @@ public class McpResource {
     @Consumes(MediaType.WILDCARD)
     @jakarta.ws.rs.Produces(MediaType.APPLICATION_JSON)
     public Response post(String body, @Context HttpHeaders headers, @Context SecurityContext security) {
-        String origin = headers.getHeaderString("Origin");
-        if (origin != null && !allowedOrigins().contains(origin.trim())) {
-            // Protection contre le DNS rebinding demandee par la specification MCP.
+        int rejected = rejection(headers.getHeaderString("Origin"), body);
+        if (rejected == 403) {
             return json(403, McpServer.error(null, McpServer.INVALID_REQUEST, "Origin not allowed", null).toString());
         }
-        if (body != null && body.length() > MAX_BODY_CHARS) {
+        if (rejected == 413) {
             return json(413, McpServer.error(null, McpServer.INVALID_REQUEST, "Request too large", null).toString());
         }
         McpServer.Reply reply = mcp.handle(body, headers::getHeaderString, (AuthenticatedUser) security.getUserPrincipal());
@@ -69,6 +68,17 @@ public class McpResource {
     @DELETE
     public Response delete() {
         return Response.status(405).header("Allow", "POST").build();
+    }
+
+    /**
+     * Controles HTTP avant tout traitement : 403 si l'en-tete Origin n'est pas autorise (protection contre
+     * le DNS rebinding demandee par la specification MCP), 413 si le corps depasse {@link #MAX_BODY_CHARS},
+     * 0 sinon. Une requete sans Origin (client MCP hors navigateur) est acceptee.
+     */
+    int rejection(String origin, String body) {
+        if (origin != null && !allowedOrigins().contains(origin.trim())) return 403;
+        if (body != null && body.length() > MAX_BODY_CHARS) return 413;
+        return 0;
     }
 
     /** MCP_ALLOWED_ORIGINS, sinon les origines CORS des PWA. */
