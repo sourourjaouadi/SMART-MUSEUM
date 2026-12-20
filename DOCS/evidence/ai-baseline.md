@@ -137,4 +137,4 @@ Variable names only; no values are recorded here.
 | G3 | The Qdrant requirement is undecided | B2: `rag-decision.md` (team decision) |
 | G4 | No consolidated MCP security matrix or assistant demo script | B3: `mcp-security-matrix.md`, `llm-evaluation.md`, assistant demo script |
 | G5 | Mock mode is keyword-based; free phrasing is not understood like a model | Documented limit; the demo uses the tested questions or a live model |
-| G6 | The `/api/mcp` Origin allow-list (403) and the 64 KiB body limit (413) had no automated test | Closed: `McpResourceTest` added (API suite now 230 tests, 16 skipped) |
+| G6 | The `/api/mcp` Origin allow-list (403) and the 64 KiB body limit (413) had no automated test | Closed: `McpResourceTest` added (API suite now 231 tests with the B3 metrics test, 16 skipped) |
