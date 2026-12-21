@@ -12,6 +12,9 @@ variables are listed as `<set>` or `<empty>` only.
 | **Deployed release** | **`6df6054`** (CI run 47959328931), deployed 2026-12-08 01:07 UTC through the GitHub CD workflow, report status `PASS` |
 | Delta | `main` is 9 merged PRs ahead of production (#28 to #36): climate agent with Human-in-the-Loop, LLMOps, IoT scenarios, evidence. See [`release-acceptance.md`](release-acceptance.md). |
 
+**Update 2026-12-21:** `5e49458` was deployed at 10:28 UTC, which closes the delta above and finding 1
+of section 6 (`release-acceptance.md`, section 3). The rest of this file is the 2026-12-20 observation.
+
 Earlier acceptance reports (`DOCS/deployment/PRODUCTION_ACCEPTANCE_2026-11-30.md`, the Ubuntu 26.04
 migration of 2026-12-08) are historical. This file is the current observation.
 
