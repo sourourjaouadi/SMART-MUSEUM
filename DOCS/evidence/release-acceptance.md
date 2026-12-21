@@ -1,10 +1,10 @@
 # Release acceptance (Member C, C2)
 
-Status on 2026-12-20 23:20 UTC: **current production release accepted; next release prepared, not
-deployed.** A production deployment needs the `production` environment approval in GitHub, given by a
+Status on 2026-12-21 10:30 UTC: **`5e49458` is deployed and accepted (section 3).** Sections 1 and 2 keep
+the state recorded before that deployment, on 2026-12-20 23:20 UTC. A production deployment needs the `production` environment approval in GitHub, given by a
 person (Member C or the team), never by an automated agent.
 
-## 1. Release currently in production
+## 1. Previous production release (until 2026-12-21 10:27 UTC)
 
 | Item | Value |
 |---|---|
@@ -26,7 +26,10 @@ person (Member C or the team), never by an automated agent.
 - 2026-12-08, Ubuntu 26.04 migration: same release moved to the new instance, about 1 minute of downtime
   (`DOCS/deployment/UBUNTU_26_04_MIGRATION.md`).
 
-## 2. Next release (candidate)
+## 2. Release candidate as prepared
+
+The commit finally deployed is `5e49458`: `62f3b3d` plus five evidence documents, no code change. Its own CI
+run, 50779512610, was used.
 
 | Item | Value |
 |---|---|
@@ -59,4 +62,20 @@ can run on the same data.
 
 ## 3. Results of the next deployment
 
-To fill in after step 4: CD run ID, time (UTC), deployed commit, runtime acceptance result, smoke test.
+| Item | Result |
+|---|---|
+| Commit | `5e4945852c5cb3258b89bed170bb2c40cf827c42` (PR #37) |
+| CI run | 50779512610, success, 5 jobs of 5 |
+| CD run | 50780174720, success, approved in the `production` environment |
+| Deployed | 2026-12-21, 10:27:28 to 10:28:05 UTC; server report `m6-deploy-20261221T102728Z.json`: `PASS` |
+| Release on the server | `current` → `/srv/smart-museum/incoming/50779512610`; `previous` → `backup-20261221-102728` (`6df6054`) |
+| Backup | Daily dump of 2026-12-21 02:35 UTC, about 8 hours old, archive integrity checked. No separate dump was taken just before the deployment (checklist step 3). |
+| Runtime acceptance | **57 passed, 0 failed** (`runtime-acceptance-20261221T102836Z.json`) |
+| Health | `HEALTHY` at 10:28:40 UTC |
+| Public addresses | `www`, `admin`, `/api/health`: 200; `client`: 301 to `www` |
+| New endpoints without a token | `/alerts`, `/actions`, `/ai/ops/metrics`, `/ai/conversations`: 401 |
+| Modes logged at start-up | Control `enabled=false simulatedOnly=true`; assistant `mode=mock`, prompt `assistant.v2` |
+| Server log since the deployment | 0 error. 2 deployment warnings, both harmless; `WFLYRS0018` was also logged with `6df6054`, and `resteasy.preferJacksonOverJsonB=false` is in the deployed WAR |
+
+**Not verified yet:** the signed-in smoke test in a browser (checklist step 7): measurements, alerts page,
+assistant answer and control page with a CLIENT and an ADMIN account.

@@ -44,7 +44,7 @@ Assistant: API â†’ model provider (mock today; Gemini when configured) and API â
 
 | # | Finding | Severity | Status / mitigation | Owner |
 |---|---|---|---|---|
-| 1 | Production runs `6df6054`; the demo features are only in `62f3b3d` | High (demo) | Release prepared, checklist in `release-acceptance.md`; needs the team's go and the CD approval | C |
+| 1 | Production ran `6df6054`, without the demo features | High (demo) | **Closed 2026-12-21**: `5e49458` deployed, runtime acceptance 57/57 (`release-acceptance.md`, section 3) | C |
 | 2 | Assistant in `mock` mode in production | High (rubric) | Waiting for the Gemini key; procedure in `ai-provider-config.md` | C with B |
 | 3 | Installed `libc6`/`dbus` security updates not active until reboot; 15 other updates pending | Medium | Apply and reboot in a quiet window after a backup (about 2 minutes of downtime). Not done during this review: it needs the owner's go. | C |
 | 4 | `BOOTSTRAP_ADMIN_*` (with a password) still in `prod.env` | Medium | Remove after checking the admin can sign in; the value never left the server | C |
@@ -62,10 +62,10 @@ No critical finding. No secret exposure found.
 | Gate | State |
 |---|---|
 | Current production healthy, A+, backed up, recoverable | **Yes** |
-| Demo release `62f3b3d` deployed and accepted | **No**: prepared (finding 1) |
+| Demo release deployed and accepted | **Yes**: `5e49458`, 2026-12-21; signed-in browser smoke test still to do |
 | Live AI provider in production | **No**: waiting for the key (finding 2) |
 | Team rehearsal (M4) | Not yet |
 
-Sign-off: **not yet ready for the final release.** Readiness can be signed after findings 1 and 2 are
-closed and the runtime acceptance passes on `62f3b3d`. Findings 3 and 4 should be closed in the same
+Sign-off: **not yet ready for the final release.** Finding 1 is closed. Readiness can be signed
+after finding 2 is closed and the signed-in smoke test and team rehearsal pass. Findings 3 and 4 should be closed in the same
 maintenance window.
